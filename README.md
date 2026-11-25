@@ -27,12 +27,14 @@ AtomU の内蔵マイクでインターホンのチャイムを検知し、Disco
 
 ### 2. PlatformIO の準備
 
-PlatformIO Core (CLI) か VS Code の PlatformIO 拡張を用意する。CLI の例:
+PlatformIO Core (CLI) か VS Code の PlatformIO 拡張を用意する。CLI はリポジトリ直下の `.venv/` に [uv](https://docs.astral.sh/uv/) で入れる (Python 環境は uv で管理する方針。`python3 -m venv` や `pip` は直接使わない):
 
 ```sh
-python3 -m venv .venv          # ensurepip が無い環境では: uv venv .venv
-.venv/bin/pip install platformio   # uv の場合: uv pip install --python .venv/bin/python platformio
+uv venv .venv
+uv pip install --python .venv/bin/python platformio
 ```
+
+以降は `.venv/bin/pio` で PlatformIO を呼ぶ。
 
 ボード (`m5stack-atom`) と依存ライブラリ (M5Unified / FastLED) は `platformio.ini` に定義済みで、初回ビルド時に自動で取得される。
 

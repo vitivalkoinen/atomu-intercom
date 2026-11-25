@@ -41,10 +41,16 @@ PlatformIO Core はリポジトリ直下の `.venv/` に入っています。PAT
 .venv/bin/pio device monitor      # シリアルモニタ (115200 bps)
 ```
 
-- `.venv/` がない環境では README の手順で作ります (`python3 -m venv .venv && .venv/bin/pip install platformio`、または uv)
+- `.venv/` がない環境では README の手順で uv を使って作ります (`uv venv .venv && uv pip install --python .venv/bin/python platformio`)
 - `src/config.h` がないとビルドできません。ないときは `cp src/config.example.h src/config.h` で作ります。ダミー値のままでもビルドは通ります
 - コードを変えたら、コミットする前に必ず `.venv/bin/pio run` でビルドが通ることを確かめます。書き込みと実機での確認は実機がつながっているときだけ行い、やっていない場合はそのことを報告します
 - ビルドの最後に出る RAM / Flash の使用率も確認して、大きく増えたら報告します (2026-11-26 時点で RAM 17.3% / Flash 39.9%、3MB 中 約1.25MB)
+
+## Python 環境 (uv)
+
+- Python を使うときは必ず [uv](https://docs.astral.sh/uv/) を使います。仮想環境の作成は `uv venv`、パッケージの追加・更新は `uv pip install --python .venv/bin/python <pkg>` で行います
+- `python3 -m venv` や `pip install` (`.venv/bin/pip` を含む) を直接使う手順は書かず、実行もしません
+- PlatformIO 用の `.venv/` も uv で作って管理します。PlatformIO 自体の呼び出しは今までどおり `.venv/bin/pio` です
 
 ## パーティション (huge_app.csv) と OTA の制約
 
