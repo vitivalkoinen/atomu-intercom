@@ -24,3 +24,11 @@
 
 // 通知後、この秒数は再通知しない (連続で鳴っても通知は1回)
 #define NOTIFY_COOLDOWN_SEC 60
+
+// ---- 通知の再送 (省略してもよい。省略時は下の値になる) ----
+// Discord への送信に失敗したときのリトライ回数 (初回の送信は含まない)
+// 失敗するたびに Wi-Fi の再接続を試してから、間隔をあけて送り直す
+#define NOTIFY_MAX_RETRIES 3
+
+// リトライの間隔 (ms)。Wi-Fi の再接続が終わるのを待つため数秒あける
+#define NOTIFY_RETRY_INTERVAL_MS 5000
