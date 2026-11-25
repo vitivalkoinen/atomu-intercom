@@ -1,0 +1,10 @@
+# 実設定ファイル（Wi-FiパスワードやWebhook URLを含むためコミットしない）
+config.h
+
+# PlatformIO
+.pio/
+
+# Arduino IDE のビルド生成物
+build/
+*.elf
+*.bin
