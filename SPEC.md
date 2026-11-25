@@ -1,0 +1,93 @@
+# SPEC.md — AtomU インターホン通知 / WoL 中継 仕様の全体像
+
+## 目的
+
+インターホンのそばに置いた M5Stack AtomU 1台に、家の中の小さな自動化をまとめます。
+
+1. インターホンが鳴ったら Discord に通知する (留守中や、ヘッドホンをしていて聞こえないとき用)
+2. 外部からの指示でメイン PC を Wake-on-LAN で起動する (構想段階)
+
+## 機能一覧
+
+| # | 機能 | 状態 | 仕様 |
+|---|------|------|------|
+| 1 | インターホン音を検知して Discord Webhook に通知 | **実装済み** (v1、音量ベースの検知) | [docs/specs/01-intercom-discord-notify.md](docs/specs/01-intercom-discord-notify.md) |
+| 2 | MQTT 経由の指示で WoL マジックパケットを送り、メイン PC を起動 | **未実装** (構想段階) | [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) |
+
+## ハードウェア
+
+| 項目 | 内容 |
+|------|------|
+| 本体 | M5Stack AtomU (ESP32-PICO-D4、Flash 4MB) |
+| マイク | 内蔵 PDM マイク SPM1423 (M5Unified の `M5.Mic` で使う) |
+| LED | 内蔵 SK6812 × 1 (GPIO27、FastLED で制御) |
+| 電源 | USB-A から常時給電 (充電器、ルーターの USB ポートなど) |
+| ネットワーク | 2.4GHz Wi-Fi (STA モード。5GHz は使えない) |
+
+## システム構成
+
+```
+                 ┌──────────── AtomU ────────────┐
+ チャイム音 ───▶ │ マイク → 音量判定 (機能1)     │ ──HTTPS POST──▶ Discord Webhook ──▶ スマホ等
+                 │                               │
+ 指示元 (Muse等) │ MQTT 購読 → WoL 送信 (機能2)  │ ──UDP ブロードキャスト──▶ メイン PC (LAN)
+   ──▶ MQTT ブローカー ──▶                      │
+                 └───────────────────────────────┘
+                     (機能2 は未実装)
+```
+
+## ソフトウェア構成
+
+- ビルド: PlatformIO (`env:m5stack-atom`、`platform = espressif32 @ ^8.0.0`、`framework = arduino`)
+- ライブラリ: M5Unified (^0.3.0)、FastLED (^3.10.10)
+- ソース: `src/main.cpp` (今は1ファイルに全部入っている)
+- 設定: `src/config.h` (gitignore 対象)。ひな形は `src/config.example.h`
+- パーティション: `huge_app.csv` (アプリ 3MB × 1、**OTA は使えない**)。理由は [CLAUDE.md](CLAUDE.md) を参照
+
+## 共通の仕様
+
+### 起動処理
+
+1. M5Unified を初期化し、シリアル (115200 bps) を開いて `=== AtomU Intercom Notifier v1 ===` を出力する
+2. LED を青にする (起動中)
+3. Wi-Fi に接続する (つながるまで待ち続ける)
+4. マイクを起動する
+5. LED を緑にする (監視中) → Discord に起動テスト通知を送る
+
+### Wi-Fi
+
+- `WIFI_SSID` / `WIFI_PASSWORD` で STA 接続する。つながるまで 500ms ごとに状態を確認し、タイムアウトはない
+- メインループの中で切断に気づいたら、LED を赤にして同じ方法でつなぎ直す (つながるまでブロックする)。つながったら LED を緑に戻す
+
+### LED 表示 (明るさ 40/255)
+
+| 色 | RGB | 意味 |
+|----|-----|------|
+| 青 | (0, 0, 32) | 起動中 (Wi-Fi 接続とマイク初期化) |
+| 緑 | (0, 32, 0) | 監視中 (通常の状態) |
+| オレンジ | (32, 20, 0) | 検知して通知を送っている (送信が終わってから 300ms 後に緑へ戻る) |
+| 赤 | (32, 0, 0) | Wi-Fi が切れて再接続中 |
+
+機能2 で LED 表示を足す場合も、この表と色がかぶらないように決めて、ここに書き足す。
+
+### 設定項目 (config.h)
+
+| 名前 | 用途 | 機能 |
+|------|------|------|
+| `WIFI_SSID` / `WIFI_PASSWORD` | Wi-Fi 接続 | 共通 |
+| `DISCORD_WEBHOOK_URL` | 通知先 | 1 |
+| `LOUD_DB_THRESHOLD` | 大きい音とみなす音量 (dBFS) | 1 |
+| `MIN_LOUD_MS` | 通知するまでに必要な大きい音の累計時間 | 1 |
+| `NOTIFY_COOLDOWN_SEC` | 通知したあと再通知しない時間 | 1 |
+
+機能2 で増える予定の項目は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) に書いてある。
+
+### セキュリティの方針
+
+- Wi-Fi のパスワード・Webhook URL・(今後の) MQTT 認証情報は `config.h` にだけ書き、リポジトリには入れない
+- Discord への HTTPS は `setInsecure()` で証明書を検証しない (個人で使う通知専用なので割り切っている)
+
+## 今後の拡張候補
+
+- 機能1: チャイムの周波数パターン判定 (Goertzel) を足して誤検知を減らす
+- 機能2: MQTT 経由の WoL 中継 (構想段階)
