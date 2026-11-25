@@ -10,10 +10,11 @@
  * 調整してください。誤検知が多い場合は、後からチャイムの
  * 周波数パターン判定 (Goertzel) を足します。
  *
- * 依存ライブラリ: M5Unified, FastLED (Arduino ライブラリマネージャから)
- * 設定: 同じフォルダの config.h を編集してください。
+ * ビルド: PlatformIO (platformio.ini の lib_deps で M5Unified / FastLED を取得)
+ * 設定: src/config.example.h を src/config.h にコピーして編集してください。
  */
 
+#include <Arduino.h>
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>

@@ -8,3 +8,6 @@ config.h
 build/
 *.elf
 *.bin
+
+# Python venv (PlatformIO インストール用)
+.venv/

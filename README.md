@@ -13,7 +13,7 @@ AtomU の内蔵マイクでインターホンのチャイムを検知し、Disco
 - M5Stack AtomU 本体
 - 常時給電できる USB-A ポート (充電器、ルーターの USB ポートなど)
 - 2.4GHz Wi-Fi
-- Arduino IDE が使える PC (書き込み用)
+- PlatformIO が使える PC (書き込み用)
 
 ## セットアップ手順
 
@@ -25,30 +25,34 @@ AtomU の内蔵マイクでインターホンのチャイムを検知し、Disco
 
 ※ この URL は秘密情報です。公開しないでください。
 
-### 2. Arduino IDE の準備
+### 2. PlatformIO の準備
 
-1. ボードマネージャで「esp32 by Espressif Systems」または M5Stack のボードパッケージをインストール
-2. ライブラリマネージャで以下をインストール
-   - **M5Unified**
-   - **FastLED**
-3. ボード選択: **M5ATOMU** (見当たらない場合は M5Stack-ATOM)
+PlatformIO Core (CLI) か VS Code の PlatformIO 拡張を用意する。CLI の例:
+
+```sh
+python3 -m venv .venv          # ensurepip が無い環境では: uv venv .venv
+.venv/bin/pip install platformio   # uv の場合: uv pip install --python .venv/bin/python platformio
+```
+
+ボード (`m5stack-atom`) と依存ライブラリ (M5Unified / FastLED) は `platformio.ini` に定義済みで、初回ビルド時に自動で取得される。
 
 ### 3. 設定を記入
 
-`AtomU_Intercom/config.h` を開いて以下を自分の環境に書き換える:
+`src/config.example.h` を `src/config.h` にコピーし、以下を自分の環境に書き換える
+(`config.h` は `.gitignore` 済み。コミットしないこと):
 
 - `WIFI_SSID` / `WIFI_PASSWORD`
 - `DISCORD_WEBHOOK_URL` (手順1でコピーした URL)
 
-### 4. 書き込み
+### 4. ビルドと書き込み
 
 1. AtomU を PC に USB 接続
-2. ポートを選択して書き込み (アップロード)
+2. `.venv/bin/pio run` でビルド、`.venv/bin/pio run -t upload` で書き込み
 3. 起動すると Discord に「監視を開始しました（起動テスト通知）」が届けば疎通 OK
 
 ### 5. しきい値の調整 (大事)
 
-1. Arduino IDE のシリアルモニタを開く (115200 bps)
+1. `.venv/bin/pio device monitor` でシリアルモニタを開く (115200 bps)
 2. AtomU をインターホンの近くに置いて、実際にチャイムを鳴らす
 3. シリアルモニタに出る dBFS 値を確認
    - チャイム時: 例 -12 dBFS
