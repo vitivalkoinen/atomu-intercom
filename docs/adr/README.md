@@ -1,0 +1,9 @@
+# ADR (Architecture Decision Record) 一覧
+
+このリポジトリの重要な設計判断の記録です。書き方は [adr-authoring.md](adr-authoring.md)、雛形は [000-format.md](000-format.md) を参照してください。
+
+| ID | タイトル | Status | 日付 |
+|----|---------|--------|------|
+| [ADR-001](001-use-platformio.md) | ビルド方式に PlatformIO を採用する | Accepted | 2026-11-26 |
+| [ADR-002](002-huge-app-partition-no-ota.md) | パーティションに huge_app.csv を採用し OTA を対象外とする | Accepted | 2026-11-26 |
+| [ADR-003](003-non-blocking-discord-retry.md) | Discord 送信を再接続とリトライによる非ブロッキング方式とし、Wi-Fi 省電力モードを無効化する | Accepted | 2026-11-26 |

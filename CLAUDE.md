@@ -18,6 +18,7 @@ M5Stack AtomU (ESP32-PICO-D4 / 4MB Flash) 向けのファームウェアです�
 ├── SPEC.md               # 仕様の全体像 (機能一覧と docs/specs/ への入口)
 ├── README.md             # 利用者向けセットアップ手順
 ├── platformio.ini        # ビルド設定 (env: m5stack-atom)
+├── docs/adr/             # アーキテクチャ決定記録 (ADR)
 ├── docs/specs/           # 機能別の仕様
 │   ├── 01-intercom-discord-notify.md
 │   └── 02-wol-via-mqtt.md
@@ -80,6 +81,11 @@ PlatformIO Core はリポジトリ直下の `.venv/` に入っています。PAT
 - `SPEC.md`: 機能一覧と全体の構成。機能を足したら表と参照リンクを更新します
 - `docs/specs/NN-<name>.md`: 機能ごとの仕様。番号は機能番号に合わせます。未実装のものはファイルの頭に状態 (未実装 / 構想段階) を書きます
 - `README.md`: 利用者向けのセットアップ・調整・トラブルシューティング
+
+## アーキテクチャ決定（ADR）
+
+- ビルド方式・パーティション・通信方式など、重要な設計判断をしたときは `docs/adr/` に ADR を作成し、一覧 [docs/adr/README.md](docs/adr/README.md) に追記します
+- 書き方は [docs/adr/adr-authoring.md](docs/adr/adr-authoring.md)、雛形は [docs/adr/000-format.md](docs/adr/000-format.md) に従います
 
 ## コミットと push
 
