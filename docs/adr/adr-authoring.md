@@ -8,7 +8,13 @@ ADR (Architecture Decision Record) は「なぜそうしたのか」を後から
 - 雛形 [000-format.md](000-format.md) をコピーして書きます
 - frontmatter に `id` / `status` / `date` を書きます
   - `status`: `Proposed` (提案中) / `Accepted` (採用) / `Deprecated` (廃止) / `Superseded by ADR-NNN` (後継で置き換え)
-- 採用した ADR の本文は書き換えません。決定を変えるときは新しい ADR を書き、古い方の status を `Superseded by ADR-NNN` にします (誤字やリンク切れの修正は可)
+- 採用した ADR の本文は書き換えません。決定を変えるときは新しい ADR を書き、古い方の status を `Superseded by ADR-NNN` にします。例外として、次の修正は採用後でもしてかまいません
+  - 誤字やリンク切れの修正
+  - 記録 (`SPEC.md`、`docs/specs/`、git 履歴など) と合わない記述の訂正。ただし次の条件をすべて満たすときに限ります
+    - 訂正するのは事実の記述 (背景の数値や経緯、検討案の有無など) に限る
+    - `Decision` と `status` は変えず、決定の実質も変えない
+    - 何がどの記録と合わなかったのか、訂正の理由をコミットメッセージに書く
+  - 決定そのものを変えることになる場合は、訂正ではなく従来どおり新しい ADR を書いて置き換えます
 - 追加したら [README.md](README.md) の一覧に1行足します
 
 ## 本文の構成
