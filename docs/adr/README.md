@@ -7,3 +7,4 @@
 | [ADR-001](001-use-platformio.md) | ビルド方式に PlatformIO を採用する | Accepted | 2026-11-26 |
 | [ADR-002](002-huge-app-partition-no-ota.md) | パーティションに huge_app.csv を採用し OTA を対象外とする | Accepted | 2026-11-26 |
 | [ADR-003](003-non-blocking-discord-retry.md) | Discord 送信を再接続とリトライによる非ブロッキング方式とし、Wi-Fi 省電力モードを無効化する | Accepted | 2026-11-26 |
+| [ADR-004](004-emqx-cloud-serverless-for-wol.md) | 機能2 (MQTT 経由の WoL) の中継に EMQX Cloud Serverless を採用し、TLS 検証と最小権限の認証で守る | Accepted | 2026-12-11 |

@@ -5,7 +5,7 @@
 インターホンのそばに置いた M5Stack AtomU 1台に、家の中の小さな自動化をまとめます。
 
 1. インターホンが鳴ったら Discord に通知する (留守中や、ヘッドホンをしていて聞こえないとき用)
-2. 外部からの指示でメイン PC を Wake-on-LAN で起動する (構想段階)
+2. 外部からの指示でメイン PC を Wake-on-LAN で起動する (仕様確定・未実装)
 3. 本体ボタンで感度を切り替えたら、その感度を Discord に通知する (実装済み)
 
 ## 機能一覧
@@ -13,7 +13,7 @@
 | # | 機能 | 状態 | 仕様 |
 |---|------|------|------|
 | 1 | インターホン音を検知して Discord Webhook に通知 | **実装済み** (v1、音量ベースの検知) | [docs/specs/01-intercom-discord-notify.md](docs/specs/01-intercom-discord-notify.md) |
-| 2 | MQTT 経由の指示で WoL マジックパケットを送り、メイン PC を起動 | **未実装** (構想段階) | [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) |
+| 2 | MQTT 経由の指示で WoL マジックパケットを送り、メイン PC を起動 | **未実装** (仕様確定 2026-12-11、実装待ち。ブローカーは [ADR-004](docs/adr/004-emqx-cloud-serverless-for-wol.md)) | [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) |
 | 3 | 本体ボタンで感度を切り替えたら、変えたあとの感度を Discord Webhook に通知 | **実装済み** | [docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md) |
 
 ## ハードウェア
@@ -33,8 +33,8 @@
                  ┌──────────── AtomU ────────────┐
  チャイム音 ───▶ │ マイク → 音量判定 (機能1)     │ ──HTTPS POST──▶ Discord Webhook ──▶ スマホ等
                  │                               │
- 指示元 (Muse等) │ MQTT 購読 → WoL 送信 (機能2)  │ ──UDP ブロードキャスト──▶ メイン PC (LAN)
-   ──▶ MQTT ブローカー ──▶                      │
+ 指示元 (柊)     │ MQTT 購読 → WoL 送信 (機能2)  │ ──UDP ブロードキャスト──▶ メイン PC (LAN)
+   ──▶ EMQX Cloud ──TLS──▶                        │
                  └───────────────────────────────┘
                      (機能2 は未実装)
 ```
@@ -103,5 +103,5 @@
 ## 今後の拡張候補
 
 - 機能1: チャイムの周波数パターン判定 (Goertzel) を足して誤検知を減らす
-- 機能2: MQTT 経由の WoL 中継 (構想段階)
+- 機能2: MQTT 経由の WoL 中継 (仕様確定・未実装。[docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md))
 - 機能3: 感度の切り替えの Discord 通知 (実装済み。[docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md))
