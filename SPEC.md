@@ -6,6 +6,7 @@
 
 1. インターホンが鳴ったら Discord に通知する (留守中や、ヘッドホンをしていて聞こえないとき用)
 2. 外部からの指示でメイン PC を Wake-on-LAN で起動する (構想段階)
+3. 本体ボタンで感度を切り替えたら、その感度を Discord に通知する (仕様確定、未実装)
 
 ## 機能一覧
 
@@ -13,6 +14,7 @@
 |---|------|------|------|
 | 1 | インターホン音を検知して Discord Webhook に通知 | **実装済み** (v1、音量ベースの検知) | [docs/specs/01-intercom-discord-notify.md](docs/specs/01-intercom-discord-notify.md) |
 | 2 | MQTT 経由の指示で WoL マジックパケットを送り、メイン PC を起動 | **未実装** (構想段階) | [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) |
+| 3 | 本体ボタンで感度を切り替えたら、変えたあとの感度を Discord Webhook に通知 | **未実装** (仕様確定) | [docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md) |
 
 ## ハードウェア
 
@@ -21,7 +23,7 @@
 | 本体 | M5Stack AtomU (ESP32-PICO-D4、Flash 4MB) |
 | マイク | 内蔵 PDM マイク SPM1423 (M5Unified の `M5.Mic` で使う) |
 | LED | 内蔵 SK6812 × 1 (GPIO27、FastLED で制御) |
-| ボタン | 本体のボタン × 1 (GPIO39、M5Unified の `M5.BtnA` で読む)。感度の切り替えに使う |
+| ボタン | 本体のボタン × 1 (GPIO39、M5Unified の `M5.BtnA` で読む)。感度の切り替えに使う (機能3 で、切り替えを Discord にも通知する予定) |
 | 電源 | USB-A から常時給電 (充電器、ルーターの USB ポートなど) |
 | ネットワーク | 2.4GHz Wi-Fi (STA モード。5GHz は使えない) |
 
@@ -89,7 +91,7 @@
 | `NOTIFY_MAX_RETRIES` | 送信に失敗したときのリトライ回数 (初回を含まない)。省略可、デフォルト 3 | 1 |
 | `NOTIFY_RETRY_INTERVAL_MS` | リトライの間隔 (ms)。省略可、デフォルト 5000 | 1 |
 
-機能2 で増える予定の項目は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) に書いてある。
+機能2 で増える予定の項目は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md)、機能3 で増える予定の項目 (`NOTIFY_SENS_CHANGE` / `SENS_NOTIFY_DELAY_MS`) は [docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md) に書いてある。
 
 ### セキュリティの方針
 
@@ -100,3 +102,4 @@
 
 - 機能1: チャイムの周波数パターン判定 (Goertzel) を足して誤検知を減らす
 - 機能2: MQTT 経由の WoL 中継 (構想段階)
+- 機能3: 感度の切り替えの Discord 通知 (仕様確定、未実装。[docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md))
