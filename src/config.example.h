@@ -49,3 +49,34 @@
 
 // リトライの間隔 (ms)。Wi-Fi の再接続が終わるのを待つため数秒あける
 #define NOTIFY_RETRY_INTERVAL_MS 5000
+
+// ============================================================
+// 機能2: MQTT 経由の WoL (メイン PC の起動)。省略すると機能2 は動かない
+// 詳細は docs/specs/02-wol-via-mqtt.md。MQTT のパスワードと MAC アドレスは
+// 秘密情報として扱い、config.h にだけ書くこと (コミットしない)
+// ============================================================
+
+// 機能2 を有効にする (1) / しない (0)。省略時は 0。
+// 1 にするときは、下の MQTT_* と WOL_TARGET_MAC を必ず記入すること (ないとビルドが通らない)
+#define ENABLE_WOL_MQTT 0
+
+// ---- MQTT ブローカー (EMQX Cloud Serverless。TLS でつなぎ、証明書を検証する) ----
+#define MQTT_HOST "broker.example.com"
+// ポート (mqtts)。省略時は 8883
+#define MQTT_PORT 8883
+// AtomU 用のユーザー名とパスワード (ブローカー側の ACL で cmd の購読と ack/status の Publish だけ許可)
+#define MQTT_USER     "atomu-device"
+#define MQTT_PASSWORD "YOUR_MQTT_PASSWORD"
+// トピックの名前空間。トピックは viti/<名前空間>/atomu/... になる
+#define MQTT_TOPIC_NAMESPACE "YOUR_TOPIC_NAMESPACE"
+// クライアント ID (省略可。省略時は atomu-<Wi-Fi MAC アドレスの末尾 6 桁 hex>)
+// #define MQTT_CLIENT_ID "atomu-xxxxxx"
+
+// ---- WoL (マジックパケットの送り先) ----
+// 起動する PC の MAC アドレス (指示の中身では変えられない。この 1 台だけ)
+#define WOL_TARGET_MAC "AA:BB:CC:DD:EE:FF"
+// サブネットのブロードキャストアドレス (省略可)。省略すると AtomU の IP とサブネットマスクから計算する。
+// 255.255.255.255 へはいつも送る
+// #define WOL_BROADCAST_IP "192.168.1.255"
+// 送り先の UDP ポート (省略時は 9)
+#define WOL_PORT 9

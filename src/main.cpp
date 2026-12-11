@@ -25,6 +25,21 @@
 
 #include "config.h"
 
+// ---- 機能2 (MQTT 経由の WoL) の有効化。古い config.h (項目なし) ではオフ ----
+#ifndef ENABLE_WOL_MQTT
+#define ENABLE_WOL_MQTT 0
+#endif
+
+#if ENABLE_WOL_MQTT
+#include <WiFiUdp.h>
+#include <mqtt_client.h>
+#include <esp_sntp.h>
+#include <esp_mac.h>
+#include <esp_tls.h>
+#include <cJSON.h>
+#include <time.h>
+#endif
+
 // ---- LED (AtomU: SK6812 x1, GPIO27) ----
 #define LED_PIN 27
 CRGB g_led[1];
@@ -34,18 +49,51 @@ static void led(uint8_t r, uint8_t g, uint8_t b) {
   FastLED.show();
 }
 
+// 表示の優先順位: 赤 (Wi-Fi 切断) ＞ オレンジ (Discord 送信中) ＞ 紫 (WoL 送信) ＞ 白の点滅 (感度表示) ＞ 緑
 // 感度の段階を白の点滅回数で表示している間は true (待機色で上書きしない)
 static bool     g_led_ind_active = false;
 static uint32_t g_led_ind_start = 0;
 static uint8_t  g_led_ind_count = 0;
 static int8_t   g_led_ind_lit = -1;      // 今の点灯状態 (-1: まだ何も出していない)
+// WoL のマジックパケットを送ったとき、紫を WOL_LED_MS だけ光らせる
+static const uint32_t WOL_LED_MS = 500;
+static bool     g_led_wol_active = false;
+static uint32_t g_led_wol_start = 0;
 
-// 待機中の色を Wi-Fi の状態に合わせる (切断: 赤 / 監視中: 緑)
+// 待機中の色を Wi-Fi の状態に合わせる (切断: 赤 / WoL 送信直後: 紫 / 監視中: 緑)
 static void updateIdleLed() {
-  if (g_led_ind_active) return;  // 点滅が終わったら serviceLedIndicator() が戻す
-  if (WiFi.status() != WL_CONNECTED) led(32, 0, 0);
-  else led(0, 32, 0);
+  if (WiFi.status() != WL_CONNECTED) {
+    g_led_ind_active = false;  // 赤は白の点滅より優先: 点滅を途中でやめる
+    led(32, 0, 0);
+    return;
+  }
+  if (g_led_wol_active) {
+    led(128, 0, 255);          // 紫 (オレンジのあとに戻すときも紫)
+    return;
+  }
+  if (g_led_ind_active) {
+    g_led_ind_lit = -1;        // 点滅が終わったら serviceLedIndicator() が戻す。次の loop で描き直す
+    return;
+  }
+  led(0, 32, 0);
 }
+
+#if ENABLE_WOL_MQTT
+// 紫を光らせ始める。白の点滅中ならそれをやめる (紫のほうが優先)
+static void startWolLed() {
+  g_led_wol_active = true;
+  g_led_wol_start = millis();
+  g_led_ind_active = false;
+  updateIdleLed();
+}
+
+// loop() から毎回呼ぶ。紫を WOL_LED_MS 光らせたら待機色に戻す
+static void serviceWolLed(uint32_t now) {
+  if (!g_led_wol_active || now - g_led_wol_start < WOL_LED_MS) return;
+  g_led_wol_active = false;
+  updateIdleLed();
+}
+#endif
 
 // 白で count 回点滅させる (ブロックしない。進めるのは serviceLedIndicator())
 static void startLedIndicator(uint8_t count) {
@@ -58,6 +106,11 @@ static void startLedIndicator(uint8_t count) {
 // loop() から毎回呼ぶ。消灯 300ms → (点灯 200ms + 消灯 250ms) × count → 待機色に戻す
 static void serviceLedIndicator(uint32_t now) {
   if (!g_led_ind_active) return;
+  if (WiFi.status() != WL_CONNECTED) {  // Wi-Fi 切断 (赤) が優先: 点滅を中断する
+    updateIdleLed();
+    return;
+  }
+  if (g_led_wol_active) return;         // 紫が優先。紫が終わってから点滅の続きを描く
   static const uint32_t LEAD_MS = 300, ON_MS = 200, OFF_MS = 250;
   uint32_t t = now - g_led_ind_start;
   bool lit = false;
@@ -397,6 +450,368 @@ static void serviceButton() {
 #endif
 }
 
+#if ENABLE_WOL_MQTT
+// ============================================================
+// 機能2: MQTT 経由の WoL (docs/specs/02-wol-via-mqtt.md)
+// esp-mqtt のイベントハンドラは esp-mqtt 自身のタスクで動く。ハンドラの中では
+// 受信データをキューに積むだけにし、検証・マジックパケット・Discord 通知は loop() 側 (serviceWol) で行う。
+// ============================================================
+#ifndef MQTT_PORT
+#define MQTT_PORT 8883
+#endif
+#ifndef WOL_PORT
+#define WOL_PORT 9
+#endif
+#if !defined(MQTT_HOST) || !defined(MQTT_USER) || !defined(MQTT_PASSWORD) || \
+    !defined(MQTT_TOPIC_NAMESPACE) || !defined(WOL_TARGET_MAC)
+#error "ENABLE_WOL_MQTT=1 には MQTT_HOST / MQTT_USER / MQTT_PASSWORD / MQTT_TOPIC_NAMESPACE / WOL_TARGET_MAC が必要です (config.example.h 参照)"
+#endif
+
+static const int64_t  WOL_EXPIRE_SEC = 120;          // issued_at からこの秒数を超えたら expired
+static const int64_t  WOL_FUTURE_SKEW_SEC = 30;      // 未来側の時計ずれの許容
+static const uint32_t WOL_MIN_INTERVAL_MS = 60000;   // マジックパケット送信の最小間隔
+static const uint8_t  WOL_DEDUP_N = 16;              // 重複排除で覚える id の数
+static const uint8_t  WOL_REPEAT = 3;                // 宛先ごとの送信回数
+static const uint32_t WOL_PACKET_INTERVAL_MS = 100;  // パケットの送信間隔
+static const size_t   WOL_ID_MAX = 64;
+static const size_t   CMD_MAX = 320;                 // 指示ペイロードの上限 (超えたら invalid)
+static const uint32_t NTP_SYNC_INTERVAL_MS = 6UL * 3600UL * 1000UL;
+static const time_t   TIME_VALID_AFTER = 1700000000; // これより後なら時刻合わせ済みとみなす
+
+// ルート CA: DigiCert Global Root G2 (有効期限 2038-01-15。公開情報)
+static const char MQTT_ROOT_CA[] =
+"-----BEGIN CERTIFICATE-----\n"
+"MIIDjjCCAnagAwIBAgIQAzrx5qcRqaC7KGSxHQn65TANBgkqhkiG9w0BAQsFADBh\n"
+"MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3\n"
+"d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBH\n"
+"MjAeFw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVT\n"
+"MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j\n"
+"b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEcyMIIBIjANBgkqhkiG\n"
+"9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuzfNNNx7a8myaJCtSnX/RrohCgiN9RlUyfuI\n"
+"2/Ou8jqJkTx65qsGGmvPrC3oXgkkRLpimn7Wo6h+4FR1IAWsULecYxpsMNzaHxmx\n"
+"1x7e/dfgy5SDN67sH0NO3Xss0r0upS/kqbitOtSZpLYl6ZtrAGCSYP9PIUkY92eQ\n"
+"q2EGnI/yuum06ZIya7XzV+hdG82MHauVBJVJ8zUtluNJbd134/tJS7SsVQepj5Wz\n"
+"tCO7TG1F8PapspUwtP1MVYwnSlcUfIKdzXOS0xZKBgyMUNGPHgm+F6HmIcr9g+UQ\n"
+"vIOlCsRnKPZzFBQ9RnbDhxSJITRNrw9FDKZJobq7nMWxM4MphQIDAQABo0IwQDAP\n"
+"BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAdBgNVHQ4EFgQUTiJUIBiV\n"
+"5uNu5g/6+rkS7QYXjzkwDQYJKoZIhvcNAQELBQADggEBAGBnKJRvDkhj6zHd6mcY\n"
+"1Yl9PMWLSn/pvtsrF9+wX3N3KjITOYFnQoQj8kVnNeyIv/iPsGEMNKSuIEyExtv4\n"
+"NeF22d+mQrvHRAiGfzZ0JFrabA0UWTW98kndth/Jsw1HKj2ZL7tcu7XUIOGZX1NG\n"
+"Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91\n"
+"8rGOmaFvE7FBcf6IKshPECBV1/MUReXgRPTqh5Uykw7+U0b6LJ3/iyK5S9kJRaTe\n"
+"pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl\n"
+"MrY=\n"
+"-----END CERTIFICATE-----\n";
+
+// ---- esp-mqtt タスクと loop() の受け渡し ----
+struct CmdMsg {
+  uint16_t len;
+  bool     overflow;       // CMD_MAX を超えた (中身は捨てて invalid にする)
+  char     data[CMD_MAX];
+};
+static QueueHandle_t g_cmd_q = nullptr;
+static esp_mqtt_client_handle_t g_mqtt = nullptr;
+static volatile bool g_mqtt_up = false;
+static String g_topic_cmd, g_topic_ack, g_topic_status, g_client_id;
+
+static bool    g_wol_ready = false;
+static uint8_t g_wol_mac[6];
+static bool    g_time_ok = false;
+
+// 重複排除: 送った (sent) 指示の id を直近 WOL_DEDUP_N 件
+static String   g_dedup[WOL_DEDUP_N];
+static uint8_t  g_dedup_head = 0;
+static uint32_t g_wol_last_sent = 0;
+static bool     g_wol_has_sent = false;
+
+// マジックパケットの送信 (ブロックしない。serviceWolBurst() が 1 パケットずつ進める)
+static WiFiUDP  g_udp;
+static uint8_t  g_magic[102];
+static IPAddress g_dst[2];
+static uint8_t  g_dst_n = 0;
+static bool     g_burst_active = false;
+static uint8_t  g_burst_idx = 0, g_burst_total = 0, g_burst_ok = 0;
+static uint32_t g_burst_next = 0;
+static String   g_burst_id;
+
+static void mqttEventHandler(void*, esp_event_base_t, int32_t event_id, void* event_data) {
+  auto* ev = (esp_mqtt_event_handle_t)event_data;
+  static CmdMsg acc;  // このタスクだけが触る。分割されて届いたペイロードを組み立てる
+  switch ((esp_mqtt_event_id_t)event_id) {
+    case MQTT_EVENT_CONNECTED:
+      g_mqtt_up = true;
+      Serial.printf("[mqtt] connected (heap=%u maxblk=%u)\n",
+                    (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+      esp_mqtt_client_subscribe_single(ev->client, g_topic_cmd.c_str(), 1);
+      esp_mqtt_client_enqueue(ev->client, g_topic_status.c_str(), "online", 6, 1, 1, true);
+      break;
+    case MQTT_EVENT_DISCONNECTED:
+      g_mqtt_up = false;
+      Serial.println("[mqtt] disconnected (自動で再接続します)");
+      break;
+    case MQTT_EVENT_SUBSCRIBED:
+      Serial.printf("[mqtt] subscribed msg_id=%d\n", ev->msg_id);
+      break;
+    case MQTT_EVENT_DATA: {
+      if (ev->current_data_offset == 0) {
+        acc.len = 0;
+        acc.overflow = (ev->total_data_len > (int)CMD_MAX);
+      }
+      if (!acc.overflow) {
+        if (ev->current_data_offset + ev->data_len <= (int)CMD_MAX) {
+          memcpy(acc.data + ev->current_data_offset, ev->data, ev->data_len);
+          acc.len = ev->current_data_offset + ev->data_len;
+        } else {
+          acc.overflow = true;
+        }
+      }
+      if (ev->current_data_offset + ev->data_len >= ev->total_data_len) {
+        if (acc.overflow) acc.len = 0;
+        if (xQueueSend(g_cmd_q, &acc, 0) != pdTRUE) {
+          Serial.println("[mqtt] cmd queue full, dropped");
+        }
+      }
+      break;
+    }
+    case MQTT_EVENT_ERROR: {
+      auto* eh = ev->error_handle;
+      if (eh->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
+        Serial.printf("[mqtt] connection refused (code %d: 認証情報を確認)\n",
+                      (int)eh->connect_return_code);
+      } else if (eh->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
+        Serial.printf("[mqtt] transport error: tls_err=0x%x tls_stack=0x%x errno=%d\n",
+                      (unsigned)eh->esp_tls_last_esp_err, (unsigned)eh->esp_tls_stack_err,
+                      (int)eh->esp_transport_sock_errno);
+      } else {
+        Serial.printf("[mqtt] error type %d\n", (int)eh->error_type);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+static bool parseMac(const char* s, uint8_t out[6]) {
+  unsigned v[6];
+  char c;
+  if (sscanf(s, "%x%c%x%c%x%c%x%c%x%c%x", &v[0], &c, &v[1], &c, &v[2], &c, &v[3], &c, &v[4], &c, &v[5]) != 11) {
+    return false;
+  }
+  for (int i = 0; i < 6; ++i) {
+    if (v[i] > 0xFF) return false;
+    out[i] = (uint8_t)v[i];
+  }
+  return true;
+}
+
+// 結果を ack で返す。id が読めなければ null
+static void wolPublishAck(const char* id, const char* result) {
+  cJSON* o = cJSON_CreateObject();
+  if (!o) return;
+  cJSON_AddNumberToObject(o, "v", 1);
+  if (id) cJSON_AddStringToObject(o, "id", id);
+  else cJSON_AddNullToObject(o, "id");
+  cJSON_AddStringToObject(o, "result", result);
+  char* js = cJSON_PrintUnformatted(o);
+  if (js) {
+    int r = esp_mqtt_client_enqueue(g_mqtt, g_topic_ack.c_str(), js, 0, 1, 0, true);
+    Serial.printf("[mqtt] ack %s (id=%s) %s\n", result, id ? id : "null", r < 0 ? "enqueue failed" : "queued");
+    cJSON_free(js);
+  }
+  cJSON_Delete(o);
+}
+
+static void wolStartBurst(const String& id) {
+  g_dst_n = 0;
+  g_dst[g_dst_n++] = IPAddress(255, 255, 255, 255);
+  IPAddress sub;
+#ifdef WOL_BROADCAST_IP
+  if (!sub.fromString(WOL_BROADCAST_IP)) sub = IPAddress((uint32_t)0);
+#else
+  sub = IPAddress((uint32_t)(WiFi.localIP() | ~WiFi.subnetMask()));
+#endif
+  if ((uint32_t)sub != 0 && (uint32_t)sub != 0xFFFFFFFFUL) g_dst[g_dst_n++] = sub;
+  g_burst_total = g_dst_n * WOL_REPEAT;
+  g_burst_idx = 0;
+  g_burst_ok = 0;
+  g_burst_next = millis();
+  g_burst_id = id;
+  g_burst_active = true;
+  startWolLed();
+}
+
+// loop() から毎回呼ぶ。送る時刻になっていれば 1 パケットだけ送る (宛先を交互に)
+static void serviceWolBurst(uint32_t now) {
+  if (!g_burst_active || (int32_t)(now - g_burst_next) < 0) return;
+  IPAddress dst = g_dst[g_burst_idx % g_dst_n];
+  bool ok = g_udp.beginPacket(dst, WOL_PORT) && g_udp.write(g_magic, sizeof(g_magic)) == sizeof(g_magic) &&
+            g_udp.endPacket();
+  if (ok) ++g_burst_ok;
+  Serial.printf("[wol] packet %u/%u -> %s:%u %s\n", (unsigned)(g_burst_idx + 1), (unsigned)g_burst_total,
+                dst.toString().c_str(), (unsigned)WOL_PORT, ok ? "ok" : "FAILED");
+  ++g_burst_idx;
+  g_burst_next = now + WOL_PACKET_INTERVAL_MS;
+  if (g_burst_idx < g_burst_total) return;
+
+  g_burst_active = false;
+  if (g_burst_ok == 0) {
+    // 1 つも送れなかった: sent は返さない。同じ id・直後の再指示で送り直せるように記録を戻す
+    Serial.println("[wol] all packets failed (Wi-Fi を確認)");
+    g_wol_has_sent = false;
+    g_dedup_head = (g_dedup_head + WOL_DEDUP_N - 1) % WOL_DEDUP_N;
+    g_dedup[g_dedup_head] = "";
+    return;
+  }
+  Serial.printf("[wol] sent (%u/%u packets ok)\n", (unsigned)g_burst_ok, (unsigned)g_burst_total);
+  wolPublishAck(g_burst_id.c_str(), "sent");
+  queueNotify("WoLマジックパケットを送信しました（desktop-vv）", NK_WOL);
+}
+
+// 指示の検証。最初にあてはまった result を ack で返して終わる
+static void handleWolCmd(const CmdMsg& m) {
+  cJSON* root = (m.overflow || m.len == 0) ? nullptr : cJSON_ParseWithLength(m.data, m.len);
+  String id;
+  bool has_id = false;
+  const char* result = nullptr;
+
+  if (!root || !cJSON_IsObject(root)) {
+    result = "invalid";
+  } else {
+    cJSON* jid = cJSON_GetObjectItemCaseSensitive(root, "id");
+    cJSON* jv = cJSON_GetObjectItemCaseSensitive(root, "v");
+    cJSON* jact = cJSON_GetObjectItemCaseSensitive(root, "action");
+    cJSON* jiss = cJSON_GetObjectItemCaseSensitive(root, "issued_at");
+    if (cJSON_IsString(jid) && jid->valuestring && jid->valuestring[0] && strlen(jid->valuestring) <= WOL_ID_MAX) {
+      id = jid->valuestring;
+      has_id = true;
+    }
+    if (!has_id || !cJSON_IsNumber(jv) || jv->valuedouble != 1 ||
+        !cJSON_IsString(jact) || !jact->valuestring || strcmp(jact->valuestring, "wake") != 0 ||
+        !cJSON_IsNumber(jiss) || jiss->valuedouble < 0 || jiss->valuedouble > 4e12) {
+      result = "invalid";
+    } else {
+      int64_t issued = (int64_t)jiss->valuedouble;
+      int64_t now_s = (int64_t)time(nullptr);
+      if (issued > now_s + WOL_FUTURE_SKEW_SEC) {
+        result = "invalid";
+      } else if (now_s - issued > WOL_EXPIRE_SEC) {
+        result = "expired";
+      } else {
+        for (auto& d : g_dedup) if (d.length() && d == id) result = "duplicate";
+        if (!result && g_wol_has_sent && millis() - g_wol_last_sent < WOL_MIN_INTERVAL_MS) {
+          result = "rate_limited";
+        }
+      }
+    }
+  }
+  if (root) cJSON_Delete(root);
+
+  const char* ack_id = has_id ? id.c_str() : nullptr;
+  Serial.printf("[wol] cmd id=%s -> %s\n", ack_id ? ack_id : "null", result ? result : "send");
+  if (result) {
+    wolPublishAck(ack_id, result);
+    return;
+  }
+  // 送る。記録するのは sent の id だけ。ack と Discord 通知は 6 パケット送り終わってから
+  g_dedup[g_dedup_head] = id;
+  g_dedup_head = (g_dedup_head + 1) % WOL_DEDUP_N;
+  g_wol_last_sent = millis();
+  g_wol_has_sent = true;
+  wolStartBurst(id);
+}
+
+static void wolStartMqtt() {
+  esp_mqtt_client_config_t cfg = {};
+  cfg.broker.address.hostname = MQTT_HOST;
+  cfg.broker.address.port = MQTT_PORT;
+  cfg.broker.address.transport = MQTT_TRANSPORT_OVER_SSL;
+  cfg.broker.verification.certificate = MQTT_ROOT_CA;  // サーバ証明書を検証する (SNI は hostname から)
+  cfg.credentials.username = MQTT_USER;
+  cfg.credentials.client_id = g_client_id.c_str();
+  cfg.credentials.authentication.password = MQTT_PASSWORD;
+  cfg.session.keepalive = 60;
+  cfg.session.disable_clean_session = false;
+  cfg.session.last_will.topic = g_topic_status.c_str();
+  cfg.session.last_will.msg = "offline";
+  cfg.session.last_will.msg_len = 7;
+  cfg.session.last_will.qos = 1;
+  cfg.session.last_will.retain = true;
+  g_mqtt = esp_mqtt_client_init(&cfg);
+  if (!g_mqtt) {
+    Serial.println("[mqtt] init failed");
+    return;
+  }
+  esp_mqtt_client_register_event(g_mqtt, MQTT_EVENT_ANY, mqttEventHandler, nullptr);
+  esp_err_t err = esp_mqtt_client_start(g_mqtt);
+  Serial.printf("[mqtt] start %s:%d as %s (%s)\n", MQTT_HOST, (int)MQTT_PORT, g_client_id.c_str(),
+                err == ESP_OK ? "ok" : "FAILED");
+}
+
+// 時刻合わせ。合うまで間隔を延ばしながら (10 秒 → 最大 5 分) SNTP を張り直す。ブロックしない
+static void serviceNtp(uint32_t now) {
+  static uint32_t next = 0, backoff = 10000;
+  if (g_time_ok) return;
+  if (time(nullptr) > TIME_VALID_AFTER) {
+    g_time_ok = true;
+    time_t t = time(nullptr);
+    struct tm tmv;
+    gmtime_r(&t, &tmv);
+    Serial.printf("[ntp] synced: %04d-%02d-%02d %02d:%02d:%02d UTC\n", tmv.tm_year + 1900, tmv.tm_mon + 1,
+                  tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    return;
+  }
+  if (WiFi.status() != WL_CONNECTED || (int32_t)(now - next) < 0) return;
+  Serial.printf("[ntp] sync start (ntp.nict.jp / pool.ntp.org), 次の確認は %u ms 後\n", (unsigned)backoff);
+  sntp_set_sync_interval(NTP_SYNC_INTERVAL_MS);  // 合ったあとは 6 時間ごとに自動で再同期
+  configTime(0, 0, "ntp.nict.jp", "pool.ntp.org");
+  next = now + backoff;
+  backoff = backoff * 2 > 300000 ? 300000 : backoff * 2;
+}
+
+static void wolInit() {
+  if (strlen(MQTT_PASSWORD) == 0) Serial.println("[mqtt] MQTT_PASSWORD が空です (config.h に記入)");
+  if (!parseMac(WOL_TARGET_MAC, g_wol_mac)) {
+    Serial.println("[wol] WOL_TARGET_MAC の形式が不正です (例 AA:BB:CC:DD:EE:FF)。機能2 は動きません");
+    return;
+  }
+  memset(g_magic, 0xFF, 6);
+  for (int i = 0; i < 16; ++i) memcpy(g_magic + 6 + i * 6, g_wol_mac, 6);
+
+  String base = String("viti/") + MQTT_TOPIC_NAMESPACE + "/atomu/";
+  g_topic_cmd = base + "cmd/wol";
+  g_topic_ack = base + "ack/wol";
+  g_topic_status = base + "status";
+#ifdef MQTT_CLIENT_ID
+  g_client_id = MQTT_CLIENT_ID;
+#else
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  char buf[24];
+  snprintf(buf, sizeof(buf), "atomu-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  g_client_id = buf;
+#endif
+  g_cmd_q = xQueueCreate(4, sizeof(CmdMsg));
+  if (!g_cmd_q) {
+    Serial.println("[wol] queue create failed");
+    return;
+  }
+  g_wol_ready = true;
+  Serial.println("[wol] enabled (時刻合わせのあと MQTT に接続します)");
+}
+
+// loop() から毎回呼ぶ。どれもブロックしない
+static void serviceWol(uint32_t now) {
+  serviceWolLed(now);
+  if (!g_wol_ready) return;
+  serviceNtp(now);
+  if (g_time_ok && !g_mqtt) wolStartMqtt();  // 時刻が合うまでは接続しない (証明書の期限確認と指示の期限判定のため)
+  static CmdMsg m;
+  while (xQueueReceive(g_cmd_q, &m, 0) == pdTRUE) handleWolCmd(m);
+  serviceWolBurst(now);
+}
+#endif  // ENABLE_WOL_MQTT
+
 // ---- マイク ----
 static const uint32_t SAMPLE_RATE = 16000;
 static const size_t   FRAME_SAMPLES = 512;          // 32ms / frame
@@ -415,7 +830,7 @@ void setup() {
   M5.begin(cfg);
   Serial.begin(115200);
   delay(500);
-  Serial.println("\n=== AtomU Intercom Notifier v1 ===");
+  Serial.println("\n=== AtomU Intercom Notifier v2 ===");
 
   FastLED.addLeds<SK6812, LED_PIN, GRB>(g_led, 1);
   FastLED.setBrightness(40);
@@ -435,6 +850,9 @@ void setup() {
   loadSensLevel();  // 保存されている感度を読み、白の点滅で知らせてから待機色にする
 
   updateIdleLed();  // 準備完了: 緑 (起動中に切れていたら赤)
+#if ENABLE_WOL_MQTT
+  wolInit();
+#endif
 #if NOTIFY_SENS_CHANGE
   char boot_msg[160];
   snprintf(boot_msg, sizeof(boot_msg),
@@ -459,6 +877,9 @@ void loop() {
   serviceLedIndicator(after_btn);
 #if NOTIFY_SENS_CHANGE
   serviceSensNotify(after_btn);
+#endif
+#if ENABLE_WOL_MQTT
+  serviceWol(after_btn);  // 指示の検証・マジックパケット送信。WoL 通知はこの直後の serviceNotify() で送る
 #endif
   serviceNotify(after_btn);
 

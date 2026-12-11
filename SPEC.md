@@ -5,7 +5,7 @@
 インターホンのそばに置いた M5Stack AtomU 1台に、家の中の小さな自動化をまとめます。
 
 1. インターホンが鳴ったら Discord に通知する (留守中や、ヘッドホンをしていて聞こえないとき用)
-2. 外部からの指示でメイン PC を Wake-on-LAN で起動する (仕様確定・未実装)
+2. 外部からの指示でメイン PC を Wake-on-LAN で起動する (実装済み。デフォルトはオフ)
 3. 本体ボタンで感度を切り替えたら、その感度を Discord に通知する (実装済み)
 
 ## 機能一覧
@@ -13,7 +13,7 @@
 | # | 機能 | 状態 | 仕様 |
 |---|------|------|------|
 | 1 | インターホン音を検知して Discord Webhook に通知 | **実装済み** (v1、音量ベースの検知) | [docs/specs/01-intercom-discord-notify.md](docs/specs/01-intercom-discord-notify.md) |
-| 2 | MQTT 経由の指示で WoL マジックパケットを送り、メイン PC を起動 | **未実装** (仕様確定 2026-12-11、実装待ち。ブローカーは [ADR-004](docs/adr/004-emqx-cloud-serverless-for-wol.md)) | [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) |
+| 2 | MQTT 経由の指示で WoL マジックパケットを送り、メイン PC を起動 | **実装済み** (2026-12-11。`ENABLE_WOL_MQTT` でオン、デフォルトはオフ。ブローカーは [ADR-004](docs/adr/004-emqx-cloud-serverless-for-wol.md)。実機での接続・WoL の確認は未了) | [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md) |
 | 3 | 本体ボタンで感度を切り替えたら、変えたあとの感度を Discord Webhook に通知 | **実装済み** | [docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md) |
 
 ## ハードウェア
@@ -36,7 +36,7 @@
  指示元 (柊)     │ MQTT 購読 → WoL 送信 (機能2)  │ ──UDP ブロードキャスト──▶ メイン PC (LAN)
    ──▶ EMQX Cloud ──TLS──▶                        │
                  └───────────────────────────────┘
-                     (機能2 は未実装)
+                     (機能2 は ENABLE_WOL_MQTT=1 のときだけ動く)
 ```
 
 ## ソフトウェア構成
@@ -51,11 +51,13 @@
 
 ### 起動処理
 
-1. M5Unified を初期化し、シリアル (115200 bps) を開いて `=== AtomU Intercom Notifier v1 ===` を出力する
+1. M5Unified を初期化し、シリアル (115200 bps) を開いて `=== AtomU Intercom Notifier v2 ===` を出力する
 2. LED を青にする (起動中)
 3. Wi-Fi に接続する (つながるまで待ち続ける)
 4. マイクを起動する
-5. LED を緑にする (監視中) → Discord に起動テスト通知を送る
+5. LED を緑にする (監視中)
+6. 機能2 が有効 (`ENABLE_WOL_MQTT` が 1) なら、WoL の準備 (設定の確認・トピックの組み立て) をする。時刻合わせと MQTT 接続は `loop()` の中でブロックせずに進める: NTP (`ntp.nict.jp` / `pool.ntp.org`) で時刻が合うまでは MQTT に接続せず、合ったら TLS で接続する。合わないときは間隔を延ばしながら (10 秒 → 最大 5 分) 再試行する
+7. Discord に起動テスト通知を送る (キューに入れる)
 
 ### Wi-Fi
 
@@ -74,9 +76,12 @@
 | 緑 | (0, 32, 0) | 監視中 (通常の状態) |
 | 白 (点滅) | (24, 24, 24) | 感度の段階を表示中 (段階の数だけ点滅する。起動時とボタンで切り替えたとき) |
 | オレンジ | (32, 20, 0) | Discord に通知を送っている (POST 1回の間。起動テスト通知・感度通知・リトライでも点く。送信が終わったらすぐ緑、切断中なら赤に戻る) |
+| 紫 | (128, 0, 255) | WoL のマジックパケットを送った (機能2。送信を始めてから 0.5 秒。ほかの色 (成分が 32 以下) より明るいが、目立たせるためにこの値) |
 | 赤 | (32, 0, 0) | Wi-Fi が切れて再接続中 (切断に気づいた時点で赤、再接続したら緑に戻る) |
 
-機能2 で LED 表示を足す場合も、この表と色がかぶらないように決めて、ここに書き足す。
+- 重なったときの優先順位: **赤 (Wi-Fi 切断) ＞ オレンジ (Discord 送信中) ＞ 紫 (WoL 送信) ＞ 白の点滅 (感度表示) ＞ 緑**
+- 白の点滅中に上位の表示が来たら、点滅を途中でやめてその色にする。とくに、点滅中に Wi-Fi が切れたら点滅を中断して赤にする。紫の間に白の点滅が始まっても、紫が終わるまで白は出さない
+- MQTT だけが切れても LED の色は変えない (緑/赤は Wi-Fi の状態だけを表す)
 
 ### 設定項目 (config.h)
 
@@ -93,15 +98,25 @@
 | `NOTIFY_SENS_CHANGE` | 感度を切り替えたら Discord に通知する (1) / しない (0)。省略可、デフォルト 1 | 3 |
 | `SENS_NOTIFY_DELAY_MS` | 最後にボタンを押してから感度通知を送るまでの待ち時間 (ms)。省略可、デフォルト 3000 | 3 |
 
-機能2 で増える予定の項目は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md)、機能3 の項目の詳細は [docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md) に書いてある。
+| `ENABLE_WOL_MQTT` | 機能2 を有効にする (1) / しない (0)。省略可、デフォルト 0 (未定義でもビルドが通る) | 2 |
+| `MQTT_HOST` / `MQTT_PORT` | ブローカーのホストとポート (mqtts)。`MQTT_PORT` は省略可、デフォルト 8883 | 2 |
+| `MQTT_USER` / `MQTT_PASSWORD` | AtomU 用の認証情報 (パスワードは秘密情報) | 2 |
+| `MQTT_TOPIC_NAMESPACE` | トピックの名前空間 (`viti/<名前空間>/atomu/...`) | 2 |
+| `MQTT_CLIENT_ID` | クライアント ID。省略可、デフォルト `atomu-<MAC 末尾 6 桁 hex>` | 2 |
+| `WOL_TARGET_MAC` | 起動する PC の MAC アドレス (秘密情報として扱う) | 2 |
+| `WOL_BROADCAST_IP` | サブネットのブロードキャストアドレス。省略可、省略すると IP とサブネットマスクから計算 | 2 |
+| `WOL_PORT` | マジックパケットの UDP ポート。省略可、デフォルト 9 | 2 |
+
+機能2 の項目の詳細は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md)、機能3 の項目の詳細は [docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md) に書いてある。
 
 ### セキュリティの方針
 
-- Wi-Fi のパスワード・Webhook URL・(今後の) MQTT 認証情報は `config.h` にだけ書き、リポジトリには入れない
+- Wi-Fi のパスワード・Webhook URL・MQTT 認証情報・WoL の MAC アドレスは `config.h` にだけ書き、リポジトリには入れない
 - Discord への HTTPS は `setInsecure()` で証明書を検証しない (個人で使う通知専用なので割り切っている)
+- MQTT (機能2) は TLS で、ルート CA (DigiCert Global Root G2) を埋め込んでサーバ証明書を検証する。`setInsecure()` は使わない ([ADR-004](docs/adr/004-emqx-cloud-serverless-for-wol.md))。誰が指示を出せるかはブローカー側の ACL だけで決め、宛先の MAC アドレスは指示ではなく `config.h` に固定する
 
 ## 今後の拡張候補
 
 - 機能1: チャイムの周波数パターン判定 (Goertzel) を足して誤検知を減らす
-- 機能2: MQTT 経由の WoL 中継 (仕様確定・未実装。[docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md))
+- 機能2: MQTT 経由の WoL 中継 (実装済み。実機での確認は未了。[docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md))
 - 機能3: 感度の切り替えの Discord 通知 (実装済み。[docs/specs/03-sensitivity-discord-notify.md](docs/specs/03-sensitivity-discord-notify.md))

@@ -1,6 +1,6 @@
-# AtomU インターホン通知 (機能1)
+# AtomU インターホン通知 (機能1) と MQTT 経由の WoL (機能2)
 
-AtomU の内蔵マイクでインターホンのチャイムを検知し、Discord に通知するファームウェアです。
+AtomU の内蔵マイクでインターホンのチャイムを検知し、Discord に通知するファームウェアです。オプションで、MQTT 経由の指示を受けてメイン PC を Wake-on-LAN で起動する機能2 も入っています (デフォルトはオフ。[機能2](#機能2-mqtt-経由の-wol-メイン-pc-の起動))。
 
 ## 仕組み
 
@@ -46,7 +46,7 @@ uv pip install --python .venv/bin/python platformio
 - `WIFI_SSID` / `WIFI_PASSWORD`
 - `DISCORD_WEBHOOK_URL` (手順1でコピーした URL)
 
-ほかの項目 (感度通知の `NOTIFY_SENS_CHANGE` / `SENS_NOTIFY_DELAY_MS` など) は省略してもデフォルト値で動く。説明は `config.example.h` を参照。
+ほかの項目 (感度通知の `NOTIFY_SENS_CHANGE` / `SENS_NOTIFY_DELAY_MS` など) は省略してもデフォルト値で動く。説明は `config.example.h` を参照。機能2 (WoL) を使うときの設定は [機能2](#機能2-mqtt-経由の-wol-メイン-pc-の起動) の節を参照。
 
 ### 4. ビルドと書き込み
 
@@ -91,7 +91,7 @@ uv pip install --python .venv/bin/python platformio
 
 - AtomU のマイクは本体の小さい穴。インターホンのスピーカーに近いほど検知が安定する
 - まずはインターホン親機の近く (1m 以内) に置いて様子を見る
-- LED 表示: 青 = 起動中 (Wi-Fi 接続中) / 緑 = 監視中 / オレンジ = 通知を送信中 / 赤 = Wi-Fi 切断 / 白の点滅 = 感度の段階 (点滅の回数が段階)
+- LED 表示: 青 = 起動中 (Wi-Fi 接続中) / 緑 = 監視中 / オレンジ = 通知を送信中 / 赤 = Wi-Fi 切断 / 紫 = WoL のマジックパケットを送信 (0.5 秒) / 白の点滅 = 感度の段階 (点滅の回数が段階)。重なったときは 赤 ＞ オレンジ ＞ 紫 ＞ 白の点滅 の順で表示する
 
 ## トラブルシューティング
 
@@ -104,7 +104,39 @@ uv pip install --python .venv/bin/python platformio
 - **チャイムに反応しない**: AtomU をインターホンに近づける / ボタンで感度の段階を上げる
 - **LED が赤のまま**: Wi-Fi が切れている。15 秒ごとに再接続を試すので、つながれば緑に戻る
 
-## 次のステップ (機能2)
+## 機能2: MQTT 経由の WoL (メイン PC の起動)
 
-同じ AtomU に WoL のマジックパケット送信を追加予定。
-Muse からの指示は MQTT ブローカー経由で受け取る設計。
+外から MQTT ブローカー (EMQX Cloud Serverless) 経由で指示を受け、AtomU が同じ LAN のメイン PC (desktop-vv) に Wake-on-LAN のマジックパケットを送る。**デフォルトはオフ**で、`ENABLE_WOL_MQTT` を 1 にしたときだけ動く。仕様は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md)、ブローカーを選んだ理由は [ADR-004](docs/adr/004-emqx-cloud-serverless-for-wol.md)。
+
+### 設定手順
+
+1. `src/config.example.h` の「機能2」の節を `src/config.h` に足して、次を記入する (古い `config.h` のままでも、機能2 はオフとしてビルドできる)
+   - `ENABLE_WOL_MQTT` を `1` にする
+   - `MQTT_HOST` / `MQTT_USER` / `MQTT_PASSWORD` (AtomU 用のユーザー `atomu-device` のパスワード) / `MQTT_TOPIC_NAMESPACE`
+   - `WOL_TARGET_MAC` (起動する PC の MAC アドレス)
+   - `WOL_BROADCAST_IP` / `MQTT_CLIENT_ID` / `MQTT_PORT` / `WOL_PORT` は省略できる
+2. パスワードと MAC アドレスは秘密情報として扱い、`config.h` にだけ書く (コミットしない)
+3. ビルドして書き込む。シリアルモニタに `[ntp] synced: ...` → `[mqtt] connected` → `[mqtt] subscribed` と出れば、ブローカーにつながっている
+
+時刻が合うまで (`[ntp] synced` が出るまで) は MQTT につながらない。AtomU はルート CA (DigiCert Global Root G2、2038-01-15 まで) でサーバ証明書を検証する。CA の入れ替えもファームウェアの書き込み直し (USB) になる。
+
+### メイン PC 側の準備
+
+- BIOS / UEFI で Wake-on-LAN を有効にする
+- OS の NIC 設定でマジックパケットによるウェイクを有効にする (Windows ならデバイスマネージャー。高速スタートアップの影響にも注意)
+- 有線 LAN でつなぐ (Wi-Fi の WoL は対応していないことが多い)
+- MAC アドレスを調べて `WOL_TARGET_MAC` に書く
+
+### 動作の目安
+
+- 指示 (cmd) を受けて検証を通ると、マジックパケットを 255.255.255.255 とサブネットのブロードキャストアドレスへ 3 回ずつ (計 6 パケット、100ms 間隔) 送る。送ったあと、LED が紫で 0.5 秒光り、Discord に `WoLマジックパケットを送信しました（desktop-vv）` が届き、ブローカーに ack `sent` を返す
+- 送れないときの ack: `invalid` (形が違う) / `expired` (120 秒より古い) / `duplicate` (同じ `id`) / `rate_limited` (前回の送信から 60 秒たっていない)
+- シリアルのログタグ: `[ntp]` (時刻合わせ) / `[mqtt]` (接続・受信・ack) / `[wol]` (検証結果・送信)
+- MQTT だけが切れても LED は変わらない (自動で再接続する。その間もインターホンの検知は続く)
+
+### トラブルシューティング (機能2)
+
+- **`[mqtt] connection refused`**: ユーザー名・パスワードが違う。`MQTT_USER` / `MQTT_PASSWORD` を確認する
+- **`[mqtt] transport error: tls_err=...` が続く**: 時刻が合っていない、ルート CA が合っていない、ホストが違う、ネットワークが 8883 を通さない、のどれか。`[ntp] synced` が出ているかを先に見る
+- **`[ntp] sync start` が繰り返し出る**: UDP 123 番が通っていない。間隔 (10 秒 → 最大 5 分) を延ばしながら再試行している
+- **ack は `sent` なのに PC が起きない**: AtomU は PC が起動したかを確かめない。PC 側の WoL 設定と MAC アドレス、有線 LAN を確認する
