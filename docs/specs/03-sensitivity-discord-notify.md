@@ -81,7 +81,7 @@
 ### 5. 送信とリトライ
 
 - 機能1 と同じ送信処理 (`sendDiscord()`、タイムアウトも同じ) で送る。LED も同じくオレンジにし、終わったら緑 (切断中なら赤) に戻す
-- 失敗したら機能1 と同じく、Wi-Fi の再接続を要求して `NOTIFY_RETRY_INTERVAL_MS` 後に送り直し、`NOTIFY_MAX_RETRIES` 回までリトライする。それでも送れなければ捨てる (保存しない。[ADR-003](../adr/003-non-blocking-discord-retry.md))
+- 失敗したら機能1 と同じく、`NOTIFY_RETRY_INTERVAL_MS` 後に送り直し、`NOTIFY_MAX_RETRIES` 回までリトライする。Wi-Fi の再接続を要求するかどうかも機能1 と同じ (HTTP ステータスが返った失敗では要求しない。[ADR-005](../adr/005-no-wifi-reconnect-on-http-status-failure.md))。それでも送れなければ捨てる (保存しない。[ADR-003](../adr/003-non-blocking-discord-retry.md))
 - Wi-Fi が切れているときに押した場合も、ほかの通知と同じく保留してリトライに任せる。リトライの間に再接続しなければ捨てる
 - Discord Webhook のレート制限 (目安: 1チャンネルあたり毎分 30 件程度) には、まとめの待ち時間があるので通常は届かない。429 が返ったら失敗1回として扱う (特別な処理はしない)
 

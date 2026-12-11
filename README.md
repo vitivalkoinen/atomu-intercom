@@ -96,7 +96,7 @@ uv pip install --python .venv/bin/python platformio
 ## トラブルシューティング
 
 - **起動テスト通知が来ない**: Webhook URL と Wi-Fi 設定を確認。シリアルモニタに `[discord] POST -> 204` が出ていれば送信成功
-- **`[discord] POST -> -1 (connection refused)` などで通知が届かない**: 送信に失敗すると Wi-Fi を再接続して 5 秒おきに最大 3 回送り直す (`NOTIFY_MAX_RETRIES` / `NOTIFY_RETRY_INTERVAL_MS` で変更可)。失敗時のログの `tls error` 行と `wifi=... rssi=... heap=... maxblk=...` 行を見て切り分ける
+- **`[discord] POST -> -1 (connection refused)` などで通知が届かない**: 送信に失敗すると 5 秒おきに最大 3 回送り直す (通信そのものの失敗では Wi-Fi の再接続も要求する。HTTP 429 などステータスが返った失敗では、Wi-Fi はつながっているので再接続しない) (`NOTIFY_MAX_RETRIES` / `NOTIFY_RETRY_INTERVAL_MS` で変更可)。失敗時のログの `tls error` 行と `wifi=... rssi=... heap=... maxblk=...` 行を見て切り分ける
   - `wifi=` が `CONNECTED` 以外、または `rssi` が -75 dBm より弱い: 電波の問題。ルーターに近づける
   - `tls error` が出ている / `maxblk` が 40000 を下回る: TLS 接続の失敗かメモリ不足
   - `rssi` も `heap` も問題ないのに失敗する: ルーターの DNS や Discord 側のレート制限 (HTTP 429) を疑う

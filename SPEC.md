@@ -64,9 +64,9 @@
 - 起動時: `WIFI_SSID` / `WIFI_PASSWORD` で STA 接続する。つながるまで 500ms ごとに状態を確認し、タイムアウトはない (つながるまでブロックするのは起動時だけ)。自動再接続 (`WiFi.setAutoReconnect(true)`) を有効にし、モデムスリープは無効にする (`WiFi.setSleep(false)`)
 - 起動後: 再接続はブロックしない。メインループで毎回接続状態を確認し、切断に気づいたらまず自動再接続に任せる。15 秒たってもつながらなければ `WiFi.reconnect()` を呼び、以後もつながるまで 15 秒ごとに呼ぶ (待たずにすぐ戻る)
 - 切断中もマイクの監視と検知は続ける。通知は再接続するまで送れない (送信の失敗として数え、リトライする。詳細は [docs/specs/01-intercom-discord-notify.md](docs/specs/01-intercom-discord-notify.md))
-- Discord への送信に失敗したときも再接続を要求する
+- Discord への送信に失敗したときも再接続を要求する。ただし HTTP ステータスが返った失敗 (429 を含む 4xx / 5xx) では要求しない (Wi-Fi はつながっているため)。DNS・TLS・タイムアウトなど通信そのものの失敗は今までどおり要求する ([ADR-005](docs/adr/005-no-wifi-reconnect-on-http-status-failure.md))
 - 切断・再接続に気づいたら、その時点で LED を赤・緑に切り替える (通知を送っていなくても状態と色がずれない)
-- 方針の背景は [ADR-003](docs/adr/003-non-blocking-discord-retry.md) を参照
+- 方針の背景は [ADR-003](docs/adr/003-non-blocking-discord-retry.md) と、再接続の条件を置き換えた [ADR-005](docs/adr/005-no-wifi-reconnect-on-http-status-failure.md) を参照
 
 ### LED 表示 (明るさ 40/255)
 

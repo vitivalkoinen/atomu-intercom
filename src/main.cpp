@@ -224,7 +224,10 @@ static void serviceWiFi(uint32_t now) {
 }
 
 // ---- Discord Webhook ----
-static bool sendDiscord(const String& message) {
+// http_status_failure: HTTP ステータスが返った失敗 (429 を含む 4xx/5xx) のとき true になる。
+// このとき Wi-Fi はつながっているので、呼び出し側は再接続を要求しない (ADR-005)
+static bool sendDiscord(const String& message, bool* http_status_failure) {
+  *http_status_failure = false;
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("[discord] skip: wifi not connected");
     logNetState("discord");
@@ -259,6 +262,7 @@ static bool sendDiscord(const String& message) {
       Serial.printf("[discord] tls error %d: %s\n", tls_code, tls_err);
     }
     if (code > 0) {
+      *http_status_failure = true;
       String resp = https.getString();
       if (resp.length() > 200) resp = resp.substring(0, 200);
       Serial.printf("[discord] response: %s\n", resp.c_str());
@@ -333,7 +337,8 @@ static void serviceNotify(uint32_t now) {
   Serial.printf("[discord] send attempt %u/%u (%s)\n", (unsigned)(n->retry + 1),
                 (unsigned)(NOTIFY_MAX_RETRIES + 1), NOTIFY_KIND_NAME[n->kind]);
   led(32, 20, 0);  // 送信中: オレンジ
-  bool ok = sendDiscord(n->msg);
+  bool http_status_failure = false;
+  bool ok = sendDiscord(n->msg, &http_status_failure);
   updateIdleLed();
   if (ok) {
     n->pending = false;
@@ -342,7 +347,11 @@ static void serviceNotify(uint32_t now) {
 
   if (n->retry < NOTIFY_MAX_RETRIES) {
     ++n->retry;
-    requestWiFiReconnect("discord send failed");
+    if (http_status_failure) {
+      Serial.println("[wifi] reconnect skipped (HTTP status returned, wifi is up)");
+    } else {
+      requestWiFiReconnect("discord send failed");
+    }
     n->next_at = millis() + NOTIFY_RETRY_INTERVAL_MS;
     Serial.printf("[discord] retry %u/%u in %u ms\n", (unsigned)n->retry,
                   (unsigned)NOTIFY_MAX_RETRIES, (unsigned)NOTIFY_RETRY_INTERVAL_MS);

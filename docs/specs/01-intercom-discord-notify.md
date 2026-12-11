@@ -99,7 +99,7 @@ dBFS = 20 × log10( rms / 32768 )
 1. LED をオレンジ (32, 20, 0) にして Discord に POST する。終わったら LED を緑 (切断中なら赤) に戻す
 2. 成功したらキューを空にする
 3. 失敗したら、リトライ回数が `NOTIFY_MAX_RETRIES` (3) 未満なら
-   - Wi-Fi の再接続を要求する (`WiFi.reconnect()`。待たない)
+   - Wi-Fi の再接続を要求する (`WiFi.reconnect()`。待たない)。**ただし HTTP ステータスが返った失敗 (429 を含む 4xx / 5xx) では要求しない** (Wi-Fi はつながっているため。[ADR-005](../adr/005-no-wifi-reconnect-on-http-status-failure.md))。DNS・TLS・接続・タイムアウトなど通信そのものの失敗や、送る時点で Wi-Fi が切れていた失敗では、今までどおり要求する。要求しないときは `[wifi] reconnect skipped (HTTP status returned, wifi is up)` を出す
    - `NOTIFY_RETRY_INTERVAL_MS` (5 秒) 後に送り直す
 4. 初回 + 3 回のリトライ (計 4 回) がすべて失敗したらあきらめてキューを空にする。検知の通知だった場合は、最後の通知時刻を「今 − (クールダウン − 10 秒)」にして **10 秒後に再検知・再通知できる**ようにする
 
