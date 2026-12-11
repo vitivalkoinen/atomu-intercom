@@ -20,6 +20,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <FastLED.h>
+#include <Preferences.h>
 #include <math.h>
 
 #include "config.h"
@@ -33,10 +34,47 @@ static void led(uint8_t r, uint8_t g, uint8_t b) {
   FastLED.show();
 }
 
+// 感度の段階を白の点滅回数で表示している間は true (待機色で上書きしない)
+static bool     g_led_ind_active = false;
+static uint32_t g_led_ind_start = 0;
+static uint8_t  g_led_ind_count = 0;
+static int8_t   g_led_ind_lit = -1;      // 今の点灯状態 (-1: まだ何も出していない)
+
 // 待機中の色を Wi-Fi の状態に合わせる (切断: 赤 / 監視中: 緑)
 static void updateIdleLed() {
+  if (g_led_ind_active) return;  // 点滅が終わったら serviceLedIndicator() が戻す
   if (WiFi.status() != WL_CONNECTED) led(32, 0, 0);
   else led(0, 32, 0);
+}
+
+// 白で count 回点滅させる (ブロックしない。進めるのは serviceLedIndicator())
+static void startLedIndicator(uint8_t count) {
+  g_led_ind_active = true;
+  g_led_ind_start = millis();
+  g_led_ind_count = count;
+  g_led_ind_lit = -1;
+}
+
+// loop() から毎回呼ぶ。消灯 300ms → (点灯 200ms + 消灯 250ms) × count → 待機色に戻す
+static void serviceLedIndicator(uint32_t now) {
+  if (!g_led_ind_active) return;
+  static const uint32_t LEAD_MS = 300, ON_MS = 200, OFF_MS = 250;
+  uint32_t t = now - g_led_ind_start;
+  bool lit = false;
+  if (t >= LEAD_MS) {
+    uint32_t k = (t - LEAD_MS) / (ON_MS + OFF_MS);
+    if (k >= g_led_ind_count) {
+      g_led_ind_active = false;
+      updateIdleLed();
+      return;
+    }
+    lit = ((t - LEAD_MS) % (ON_MS + OFF_MS)) < ON_MS;
+  }
+  if ((int8_t)lit != g_led_ind_lit) {
+    g_led_ind_lit = lit;
+    if (lit) led(24, 24, 24);  // 白
+    else led(0, 0, 0);
+  }
 }
 
 // ---- 通知リトライの設定 (古い config.h でもビルドできるようにデフォルト値を用意) ----
@@ -222,6 +260,47 @@ static void serviceNotify(uint32_t now) {
   }
 }
 
+// ---- 感度 (本体ボタンで切り替え、NVS に保存) ----
+#ifndef SENS_STEP_DB
+#define SENS_STEP_DB 5.0f   // 1段階ごとにしきい値をずらす量 (dB)
+#endif
+static const uint8_t  SENS_LEVELS = 5;           // 1: 最も鈍い 〜 5: 最も敏感
+static const uint8_t  SENS_DEFAULT_LEVEL = 3;    // 段階3 = config.h の LOUD_DB_THRESHOLD
+static const uint32_t SENS_RESET_HOLD_MS = 2000; // 長押しで段階3に戻す
+static uint8_t g_sens_level = SENS_DEFAULT_LEVEL;
+static float   g_loud_db_threshold = LOUD_DB_THRESHOLD;
+static Preferences g_prefs;
+
+static float sensThreshold(uint8_t level) {
+  return LOUD_DB_THRESHOLD - ((int)level - (int)SENS_DEFAULT_LEVEL) * SENS_STEP_DB;
+}
+
+static void applySensLevel(uint8_t level, bool save) {
+  g_sens_level = level;
+  g_loud_db_threshold = sensThreshold(level);
+  Serial.printf("[sens] level %u/%u threshold %.1f dBFS\n",
+                (unsigned)level, (unsigned)SENS_LEVELS, g_loud_db_threshold);
+  if (save) g_prefs.putUChar("sens_level", level);
+  startLedIndicator(level);  // 白の点滅回数で段階を知らせる
+}
+
+static void loadSensLevel() {
+  g_prefs.begin("intercom", false);
+  uint8_t level = g_prefs.getUChar("sens_level", SENS_DEFAULT_LEVEL);
+  if (level < 1 || level > SENS_LEVELS) level = SENS_DEFAULT_LEVEL;
+  applySensLevel(level, false);
+}
+
+// loop() から毎回呼ぶ。短く押す: 次の段階 (5 の次は 1) / 2秒長押し: 段階3に戻す
+static void serviceButton() {
+  if (M5.BtnA.wasHold()) {
+    Serial.println("[sens] reset to default");
+    applySensLevel(SENS_DEFAULT_LEVEL, true);
+  } else if (M5.BtnA.wasClicked()) {
+    applySensLevel(g_sens_level % SENS_LEVELS + 1, true);
+  }
+}
+
 // ---- マイク ----
 static const uint32_t SAMPLE_RATE = 16000;
 static const size_t   FRAME_SAMPLES = 512;          // 32ms / frame
@@ -256,6 +335,9 @@ void setup() {
   M5.Mic.begin();
   Serial.println("[mic] started");
 
+  M5.BtnA.setHoldThresh(SENS_RESET_HOLD_MS);
+  loadSensLevel();  // 保存されている感度を読み、白の点滅で知らせてから待機色にする
+
   updateIdleLed();  // 準備完了: 緑 (起動中に切れていたら赤)
   queueNotify("🔔 AtomU インターホン監視を開始しました（起動テスト通知）", false);
 }
@@ -267,6 +349,8 @@ void loop() {
   uint32_t loop_now = millis();
   serviceWiFi(loop_now);
   serviceNotify(loop_now);
+  serviceButton();
+  serviceLedIndicator(millis());
 
   static uint32_t loud_accum_ms = 0;      // 直近ウィンドウ内の「大きい音」の累積
   static uint32_t window_start = 0;
@@ -291,7 +375,7 @@ void loop() {
     loud_accum_ms = 0;
   }
 
-  if (db >= LOUD_DB_THRESHOLD) {
+  if (db >= g_loud_db_threshold) {
     loud_accum_ms += 32;  // 1フレーム = 32ms
   }
 
