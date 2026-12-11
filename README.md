@@ -77,6 +77,7 @@ uv pip install --python .venv/bin/python platformio
   - `rssi` も `heap` も問題ないのに失敗する: ルーターの DNS や Discord 側のレート制限 (HTTP 429) を疑う
 - **何でも反応する**: `LOUD_DB_THRESHOLD` を上げる (例: -25 → -18)
 - **チャイムに反応しない**: AtomU をインターホンに近づける / しきい値を下げる
+- **LED が赤のまま**: Wi-Fi が切れている。15 秒ごとに再接続を試すので、つながれば緑に戻る
 
 ## 次のステップ (機能2)
 

@@ -33,6 +33,12 @@ static void led(uint8_t r, uint8_t g, uint8_t b) {
   FastLED.show();
 }
 
+// 待機中の色を Wi-Fi の状態に合わせる (切断: 赤 / 監視中: 緑)
+static void updateIdleLed() {
+  if (WiFi.status() != WL_CONNECTED) led(32, 0, 0);
+  else led(0, 32, 0);
+}
+
 // ---- 通知リトライの設定 (古い config.h でもビルドできるようにデフォルト値を用意) ----
 #ifndef NOTIFY_MAX_RETRIES
 #define NOTIFY_MAX_RETRIES 3            // 送信失敗時のリトライ回数 (初回を除く)
@@ -114,6 +120,9 @@ static void serviceWiFi(uint32_t now) {
   } else if (!connected && now - g_wifi_last_reconnect >= WIFI_RECONNECT_INTERVAL_MS) {
     requestWiFiReconnect("still disconnected");
   }
+  if (connected != g_wifi_was_connected) {
+    updateIdleLed();  // 切断・再接続のたびに LED を赤/緑に切り替える
+  }
   g_wifi_was_connected = connected;
 }
 
@@ -182,11 +191,6 @@ static void queueNotify(const String& msg, bool is_detect) {
   g_notify_is_detect = is_detect;
 }
 
-static void updateIdleLed() {
-  if (WiFi.status() != WL_CONNECTED) led(32, 0, 0);  // 切断: 赤
-  else led(0, 32, 0);                                // 監視中: 緑
-}
-
 // loop() から毎回呼ぶ。送る時刻になっていなければすぐ戻る
 static void serviceNotify(uint32_t now) {
   if (!g_notify_pending || (int32_t)(now - g_notify_next_at) < 0) return;
@@ -252,7 +256,7 @@ void setup() {
   M5.Mic.begin();
   Serial.println("[mic] started");
 
-  led(0, 32, 0);  // 準備完了: 緑
+  updateIdleLed();  // 準備完了: 緑 (起動中に切れていたら赤)
   queueNotify("🔔 AtomU インターホン監視を開始しました（起動テスト通知）", false);
 }
 
