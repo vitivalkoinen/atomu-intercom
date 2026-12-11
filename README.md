@@ -46,6 +46,8 @@ uv pip install --python .venv/bin/python platformio
 - `WIFI_SSID` / `WIFI_PASSWORD`
 - `DISCORD_WEBHOOK_URL` (手順1でコピーした URL)
 
+ほかの項目 (感度通知の `NOTIFY_SENS_CHANGE` / `SENS_NOTIFY_DELAY_MS` など) は省略してもデフォルト値で動く。説明は `config.example.h` を参照。
+
 ### 4. ビルドと書き込み
 
 1. AtomU を PC に USB 接続
@@ -69,6 +71,10 @@ uv pip install --python .venv/bin/python platformio
 - 2 秒長押しで段階3 に戻る
 - 選んだ段階は本体に保存され、電源を抜いても残る
 - 起動したときも、今の段階を白の点滅で知らせる
+- 切り替えると、変えたあとの段階としきい値を Discord にも通知する (例: `🎚️ 感度を 4/5 にしました（しきい値 -30.0 dBFS、変更前 3/5）`)
+  - 続けて押したときは、最後に押してから 3 秒後 (`SENS_NOTIFY_DELAY_MS`) に最後の段階を1件だけ送る
+  - 起動テスト通知にも今の感度が入る
+  - 通知が要らないときは `config.h` に `#define NOTIFY_SENS_CHANGE 0` を書く
 
 #### 実際の音量を見て決める
 

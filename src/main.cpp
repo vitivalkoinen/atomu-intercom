@@ -84,6 +84,12 @@ static void serviceLedIndicator(uint32_t now) {
 #ifndef NOTIFY_RETRY_INTERVAL_MS
 #define NOTIFY_RETRY_INTERVAL_MS 5000   // リトライの間隔 (ms)
 #endif
+#ifndef NOTIFY_SENS_CHANGE
+#define NOTIFY_SENS_CHANGE 1            // 感度を切り替えたら Discord に通知する (1) / しない (0)
+#endif
+#ifndef SENS_NOTIFY_DELAY_MS
+#define SENS_NOTIFY_DELAY_MS 3000       // 最後にボタンを押してから感度通知を送るまでの待ち時間 (ms)
+#endif
 
 // HTTPS 1回あたりのタイムアウト。マイク監視を長く止めないように短めにする
 static const int32_t  HTTP_CONNECT_TIMEOUT_MS = 5000;
@@ -210,52 +216,67 @@ static bool sendDiscord(const String& message) {
   return ok;
 }
 
-// ---- 通知キュー (1件だけ保持し、失敗したら間隔をあけてリトライ) ----
-static bool     g_notify_pending = false;
-static String   g_notify_msg;
-static uint8_t  g_notify_retry = 0;      // これまでのリトライ回数
-static uint32_t g_notify_next_at = 0;    // 次に送ってよい時刻 (millis)
-static bool     g_notify_is_detect = false;
+// ---- 通知キュー (検知用と感度通知用の2枠。失敗したら間隔をあけてリトライ) ----
+// 検知通知・起動テスト通知は g_notify、感度通知は g_sens_notify に入れる。
+// 感度通知が検知通知を置き換えないように枠を分け、送る順番は検知通知が先
+struct NotifySlot {
+  bool     pending = false;
+  String   msg;
+  uint8_t  retry = 0;       // これまでのリトライ回数
+  uint32_t next_at = 0;     // 次に送ってよい時刻 (millis)
+  bool     is_detect = false;
+  uint8_t  from_level = 0;  // 感度通知のみ: 変更前の段階
+};
+static NotifySlot g_notify;
+static NotifySlot g_sens_notify;
+static bool       g_sens_wait_logged = false;  // 「検知通知待ち」のログを出し済みか
 static uint32_t g_last_notify = 0;       // クールダウン用。最後に検知して通知を始めた時刻
 
 static void queueNotify(const String& msg, bool is_detect) {
-  if (g_notify_pending) {
+  if (g_notify.pending) {
     Serial.println("[discord] pending notification replaced");
   }
-  g_notify_pending = true;
-  g_notify_msg = msg;
-  g_notify_retry = 0;
-  g_notify_next_at = millis();
-  g_notify_is_detect = is_detect;
+  g_notify.pending = true;
+  g_notify.msg = msg;
+  g_notify.retry = 0;
+  g_notify.next_at = millis();
+  g_notify.is_detect = is_detect;
+  if (g_sens_notify.pending && !g_sens_wait_logged) {
+    Serial.println("[sens] notify waiting for detect notification");
+    g_sens_wait_logged = true;
+  }
 }
 
-// loop() から毎回呼ぶ。送る時刻になっていなければすぐ戻る
+// loop() から毎回呼ぶ。送る時刻になっていなければすぐ戻る。検知通知を先に送る
 static void serviceNotify(uint32_t now) {
-  if (!g_notify_pending || (int32_t)(now - g_notify_next_at) < 0) return;
+  NotifySlot* n = g_notify.pending ? &g_notify : (g_sens_notify.pending ? &g_sens_notify : nullptr);
+  if (!n || (int32_t)(now - n->next_at) < 0) return;
 
   Serial.printf("[discord] send attempt %u/%u\n",
-                (unsigned)(g_notify_retry + 1), (unsigned)(NOTIFY_MAX_RETRIES + 1));
+                (unsigned)(n->retry + 1), (unsigned)(NOTIFY_MAX_RETRIES + 1));
   led(32, 20, 0);  // 送信中: オレンジ
-  bool ok = sendDiscord(g_notify_msg);
+  bool ok = sendDiscord(n->msg);
   updateIdleLed();
   if (ok) {
-    g_notify_pending = false;
+    n->pending = false;
+    if (n == &g_notify) g_sens_wait_logged = false;
     return;
   }
 
-  if (g_notify_retry < NOTIFY_MAX_RETRIES) {
-    ++g_notify_retry;
+  if (n->retry < NOTIFY_MAX_RETRIES) {
+    ++n->retry;
     requestWiFiReconnect("discord send failed");
-    g_notify_next_at = millis() + NOTIFY_RETRY_INTERVAL_MS;
-    Serial.printf("[discord] retry %u/%u in %u ms\n", (unsigned)g_notify_retry,
+    n->next_at = millis() + NOTIFY_RETRY_INTERVAL_MS;
+    Serial.printf("[discord] retry %u/%u in %u ms\n", (unsigned)n->retry,
                   (unsigned)NOTIFY_MAX_RETRIES, (unsigned)NOTIFY_RETRY_INTERVAL_MS);
     return;
   }
 
   Serial.printf("[discord] give up after %u attempts\n", (unsigned)(NOTIFY_MAX_RETRIES + 1));
-  g_notify_pending = false;
-  if (g_notify_is_detect) {
-    // 送れなかったときは 10 秒後に再検知できるようにする
+  n->pending = false;
+  if (n == &g_notify) g_sens_wait_logged = false;
+  if (n->is_detect) {
+    // 送れなかったときは 10 秒後に再検知できるようにする (感度通知はクールダウンに触れない)
     g_last_notify = millis() - ((uint32_t)NOTIFY_COOLDOWN_SEC * 1000UL - 10000UL);
   }
 }
@@ -291,14 +312,73 @@ static void loadSensLevel() {
   applySensLevel(level, false);
 }
 
+#if NOTIFY_SENS_CHANGE
+// ---- 感度通知のまとめ (最後の操作から SENS_NOTIFY_DELAY_MS たったら1件だけ送る) ----
+static bool     g_sd_active = false;     // まとめの待ち時間中か
+static uint8_t  g_sd_from = 0;           // まとめの最初の操作の直前の段階
+static bool     g_sd_hold = false;       // 最後の操作が長押しか
+static uint32_t g_sd_last_op = 0;        // 最後の操作の時刻
+
+static void noteSensOperation(uint8_t prev_level, bool is_hold) {
+  if (!g_sd_active) {
+    g_sd_active = true;
+    g_sd_from = prev_level;
+  }
+  g_sd_hold = is_hold;
+  g_sd_last_op = millis();
+  Serial.printf("[sens] notify scheduled: level %u/%u (from %u/%u) in %u ms\n",
+                (unsigned)g_sens_level, (unsigned)SENS_LEVELS,
+                (unsigned)g_sd_from, (unsigned)SENS_LEVELS, (unsigned)SENS_NOTIFY_DELAY_MS);
+}
+
+// loop() から毎回呼ぶ。待ち時間が終わり、白の点滅も終わっていたら感度通知を保留する
+static void serviceSensNotify(uint32_t now) {
+  if (!g_sd_active || g_led_ind_active) return;
+  if (now - g_sd_last_op < (uint32_t)SENS_NOTIFY_DELAY_MS) return;
+  g_sd_active = false;
+
+  // 届いていない感度通知があれば、その「変更前」を引き継いで1件にまとめる
+  uint8_t from = g_sens_notify.pending ? g_sens_notify.from_level : g_sd_from;
+  float th = sensThreshold(g_sens_level);
+  char buf[160];
+  if (g_sd_hold) {
+    snprintf(buf, sizeof(buf), "🎚️ 感度を標準の %u/%u に戻しました（しきい値 %.1f dBFS、変更前 %u/%u）",
+             (unsigned)g_sens_level, (unsigned)SENS_LEVELS, th, (unsigned)from, (unsigned)SENS_LEVELS);
+  } else {
+    snprintf(buf, sizeof(buf), "🎚️ 感度を %u/%u にしました（しきい値 %.1f dBFS、変更前 %u/%u）",
+             (unsigned)g_sens_level, (unsigned)SENS_LEVELS, th, (unsigned)from, (unsigned)SENS_LEVELS);
+  }
+  g_sens_notify.pending = true;
+  g_sens_notify.msg = buf;
+  g_sens_notify.retry = 0;
+  g_sens_notify.next_at = now;
+  g_sens_notify.is_detect = false;
+  g_sens_notify.from_level = from;
+  Serial.printf("[sens] notify queued: level %u/%u (from %u/%u)\n",
+                (unsigned)g_sens_level, (unsigned)SENS_LEVELS, (unsigned)from, (unsigned)SENS_LEVELS);
+  if (g_notify.pending && !g_sens_wait_logged) {
+    Serial.println("[sens] notify waiting for detect notification");
+    g_sens_wait_logged = true;
+  }
+}
+#endif
+
 // loop() から毎回呼ぶ。短く押す: 次の段階 (5 の次は 1) / 2秒長押し: 段階3に戻す
 static void serviceButton() {
-  if (M5.BtnA.wasHold()) {
+  bool hold = M5.BtnA.wasHold();
+  if (!hold && !M5.BtnA.wasClicked()) return;
+#if NOTIFY_SENS_CHANGE
+  uint8_t prev = g_sens_level;
+#endif
+  if (hold) {
     Serial.println("[sens] reset to default");
     applySensLevel(SENS_DEFAULT_LEVEL, true);
-  } else if (M5.BtnA.wasClicked()) {
+  } else {
     applySensLevel(g_sens_level % SENS_LEVELS + 1, true);
   }
+#if NOTIFY_SENS_CHANGE
+  noteSensOperation(prev, hold);
+#endif
 }
 
 // ---- マイク ----
@@ -339,7 +419,15 @@ void setup() {
   loadSensLevel();  // 保存されている感度を読み、白の点滅で知らせてから待機色にする
 
   updateIdleLed();  // 準備完了: 緑 (起動中に切れていたら赤)
+#if NOTIFY_SENS_CHANGE
+  char boot_msg[160];
+  snprintf(boot_msg, sizeof(boot_msg),
+           "🔔 AtomU インターホン監視を開始しました（起動テスト通知、感度 %u/%u しきい値 %.1f dBFS）",
+           (unsigned)g_sens_level, (unsigned)SENS_LEVELS, sensThreshold(g_sens_level));
+  queueNotify(boot_msg, false);
+#else
   queueNotify("🔔 AtomU インターホン監視を開始しました（起動テスト通知）", false);
+#endif
 }
 
 void loop() {
@@ -348,9 +436,15 @@ void loop() {
   // ネットワーク処理はどちらもブロックしない (送信1回分の HTTPS だけはタイムアウトまで待つ)
   uint32_t loop_now = millis();
   serviceWiFi(loop_now);
-  serviceNotify(loop_now);
   serviceButton();
-  serviceLedIndicator(millis());
+  // serviceButton() が millis() で時刻を記録するので、それ以降は loop_now ではなく
+  // 取り直した時刻を使う (古い時刻だと「今 - 記録時刻」が負になり uint32_t で巨大な値になる)
+  uint32_t after_btn = millis();
+  serviceLedIndicator(after_btn);
+#if NOTIFY_SENS_CHANGE
+  serviceSensNotify(after_btn);
+#endif
+  serviceNotify(after_btn);
 
   static uint32_t loud_accum_ms = 0;      // 直近ウィンドウ内の「大きい音」の累積
   static uint32_t window_start = 0;
