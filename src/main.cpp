@@ -216,50 +216,74 @@ static bool sendDiscord(const String& message) {
   return ok;
 }
 
-// ---- 通知キュー (検知用と感度通知用の2枠。失敗したら間隔をあけてリトライ) ----
-// 検知通知・起動テスト通知は g_notify、感度通知は g_sens_notify に入れる。
-// 感度通知が検知通知を置き換えないように枠を分け、送る順番は検知通知が先
+// ---- 通知キュー (3枠。重要度の順に送り、満杯なら重要度の低いものから捨てる) ----
+// 種類と重要度 (数が小さいほど重要): WoL ＞ インターホン (検知) ＞ 起動テスト ＞ 感度。
+// 同じ種類の通知は最新の 1 件だけ持つ (あれば新しい方で置き換え、リトライ回数も数え直す)。
+// 送るのは「送れる状態 (next_at を過ぎた)」ものの中でいちばん重要なもの。
+// 満杯のときは新しい通知も含めていちばん重要度が低いものを捨てる。失敗したら間隔をあけてリトライ。
+enum NotifyKind : uint8_t { NK_WOL = 0, NK_DETECT, NK_BOOT, NK_SENS, NK_COUNT };
+static const uint8_t NOTIFY_SLOTS = 3;
+static const char* const NOTIFY_KIND_NAME[NK_COUNT] = {"wol", "detect", "boot", "sens"};
+
 struct NotifySlot {
-  bool     pending = false;
-  String   msg;
-  uint8_t  retry = 0;       // これまでのリトライ回数
-  uint32_t next_at = 0;     // 次に送ってよい時刻 (millis)
-  bool     is_detect = false;
-  uint8_t  from_level = 0;  // 感度通知のみ: 変更前の段階
+  bool       pending = false;
+  NotifyKind kind = NK_SENS;
+  String     msg;
+  uint8_t    retry = 0;       // これまでのリトライ回数
+  uint32_t   next_at = 0;     // 次に送ってよい時刻 (millis)
+  uint8_t    from_level = 0;  // 感度通知のみ: 変更前の段階
 };
-static NotifySlot g_notify;
-static NotifySlot g_sens_notify;
-static bool       g_sens_wait_logged = false;  // 「検知通知待ち」のログを出し済みか
+static NotifySlot g_nq[NOTIFY_SLOTS];
 static uint32_t g_last_notify = 0;       // クールダウン用。最後に検知して通知を始めた時刻
 
-static void queueNotify(const String& msg, bool is_detect) {
-  if (g_notify.pending) {
-    Serial.println("[discord] pending notification replaced");
-  }
-  g_notify.pending = true;
-  g_notify.msg = msg;
-  g_notify.retry = 0;
-  g_notify.next_at = millis();
-  g_notify.is_detect = is_detect;
-  if (g_sens_notify.pending && !g_sens_wait_logged) {
-    Serial.println("[sens] notify waiting for detect notification");
-    g_sens_wait_logged = true;
-  }
+static NotifySlot* findNotifySlot(NotifyKind kind) {
+  for (auto& s : g_nq) if (s.pending && s.kind == kind) return &s;
+  return nullptr;
 }
 
-// loop() から毎回呼ぶ。送る時刻になっていなければすぐ戻る。検知通知を先に送る
-static void serviceNotify(uint32_t now) {
-  NotifySlot* n = g_notify.pending ? &g_notify : (g_sens_notify.pending ? &g_sens_notify : nullptr);
-  if (!n || (int32_t)(now - n->next_at) < 0) return;
+static void queueNotify(const String& msg, NotifyKind kind, uint8_t from_level = 0) {
+  NotifySlot* slot = findNotifySlot(kind);
+  if (slot) {
+    Serial.printf("[discord] pending %s notification replaced\n", NOTIFY_KIND_NAME[kind]);
+  } else {
+    for (auto& s : g_nq) if (!s.pending) { slot = &s; break; }
+  }
+  if (!slot) {
+    // 満杯: 新しい通知も含めて、いちばん重要度が低い (kind が大きい) ものを捨てる
+    NotifySlot* lowest = &g_nq[0];
+    for (auto& s : g_nq) if (s.kind > lowest->kind) lowest = &s;
+    if (kind >= lowest->kind) {
+      Serial.printf("[discord] queue full, %s notification dropped\n", NOTIFY_KIND_NAME[kind]);
+      return;
+    }
+    Serial.printf("[discord] queue full, %s notification dropped for %s\n",
+                  NOTIFY_KIND_NAME[lowest->kind], NOTIFY_KIND_NAME[kind]);
+    slot = lowest;
+  }
+  slot->pending = true;
+  slot->kind = kind;
+  slot->msg = msg;
+  slot->retry = 0;
+  slot->next_at = millis();
+  slot->from_level = from_level;
+}
 
-  Serial.printf("[discord] send attempt %u/%u\n",
-                (unsigned)(n->retry + 1), (unsigned)(NOTIFY_MAX_RETRIES + 1));
+// loop() から毎回呼ぶ。送れる状態の通知のうち、いちばん重要なものを1件だけ送る
+static void serviceNotify(uint32_t now) {
+  NotifySlot* n = nullptr;
+  for (auto& s : g_nq) {
+    if (!s.pending || (int32_t)(now - s.next_at) < 0) continue;
+    if (!n || s.kind < n->kind) n = &s;
+  }
+  if (!n) return;
+
+  Serial.printf("[discord] send attempt %u/%u (%s)\n", (unsigned)(n->retry + 1),
+                (unsigned)(NOTIFY_MAX_RETRIES + 1), NOTIFY_KIND_NAME[n->kind]);
   led(32, 20, 0);  // 送信中: オレンジ
   bool ok = sendDiscord(n->msg);
   updateIdleLed();
   if (ok) {
     n->pending = false;
-    if (n == &g_notify) g_sens_wait_logged = false;
     return;
   }
 
@@ -272,10 +296,10 @@ static void serviceNotify(uint32_t now) {
     return;
   }
 
-  Serial.printf("[discord] give up after %u attempts\n", (unsigned)(NOTIFY_MAX_RETRIES + 1));
+  Serial.printf("[discord] give up after %u attempts (%s)\n",
+                (unsigned)(NOTIFY_MAX_RETRIES + 1), NOTIFY_KIND_NAME[n->kind]);
   n->pending = false;
-  if (n == &g_notify) g_sens_wait_logged = false;
-  if (n->is_detect) {
+  if (n->kind == NK_DETECT) {
     // 送れなかったときは 10 秒後に再検知できるようにする (感度通知はクールダウンに触れない)
     g_last_notify = millis() - ((uint32_t)NOTIFY_COOLDOWN_SEC * 1000UL - 10000UL);
   }
@@ -338,7 +362,8 @@ static void serviceSensNotify(uint32_t now) {
   g_sd_active = false;
 
   // 届いていない感度通知があれば、その「変更前」を引き継いで1件にまとめる
-  uint8_t from = g_sens_notify.pending ? g_sens_notify.from_level : g_sd_from;
+  NotifySlot* pend = findNotifySlot(NK_SENS);
+  uint8_t from = pend ? pend->from_level : g_sd_from;
   float th = sensThreshold(g_sens_level);
   char buf[160];
   if (g_sd_hold) {
@@ -348,18 +373,9 @@ static void serviceSensNotify(uint32_t now) {
     snprintf(buf, sizeof(buf), "🎚️ 感度を %u/%u にしました（しきい値 %.1f dBFS、変更前 %u/%u）",
              (unsigned)g_sens_level, (unsigned)SENS_LEVELS, th, (unsigned)from, (unsigned)SENS_LEVELS);
   }
-  g_sens_notify.pending = true;
-  g_sens_notify.msg = buf;
-  g_sens_notify.retry = 0;
-  g_sens_notify.next_at = now;
-  g_sens_notify.is_detect = false;
-  g_sens_notify.from_level = from;
   Serial.printf("[sens] notify queued: level %u/%u (from %u/%u)\n",
                 (unsigned)g_sens_level, (unsigned)SENS_LEVELS, (unsigned)from, (unsigned)SENS_LEVELS);
-  if (g_notify.pending && !g_sens_wait_logged) {
-    Serial.println("[sens] notify waiting for detect notification");
-    g_sens_wait_logged = true;
-  }
+  queueNotify(buf, NK_SENS, from);
 }
 #endif
 
@@ -424,9 +440,9 @@ void setup() {
   snprintf(boot_msg, sizeof(boot_msg),
            "🔔 AtomU インターホン監視を開始しました（起動テスト通知、感度 %u/%u しきい値 %.1f dBFS）",
            (unsigned)g_sens_level, (unsigned)SENS_LEVELS, sensThreshold(g_sens_level));
-  queueNotify(boot_msg, false);
+  queueNotify(boot_msg, NK_BOOT);
 #else
-  queueNotify("🔔 AtomU インターホン監視を開始しました（起動テスト通知）", false);
+  queueNotify("🔔 AtomU インターホン監視を開始しました（起動テスト通知）", NK_BOOT);
 #endif
 }
 
@@ -479,7 +495,7 @@ void loop() {
                   (unsigned long)loud_accum_ms, db);
     // 送信は serviceNotify() に任せる (失敗したらリトライ)。リトライ中はクールダウン扱い
     g_last_notify = now;
-    queueNotify("🔔 インターホンが鳴ったかもしれません", true);
+    queueNotify("🔔 インターホンが鳴ったかもしれません", NK_DETECT);
     loud_accum_ms = 0;
     window_start = now;
   }
