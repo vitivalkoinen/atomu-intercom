@@ -106,7 +106,7 @@ uv pip install --python .venv/bin/python platformio
 
 ## 機能2: MQTT 経由の WoL (メイン PC の起動)
 
-外から MQTT ブローカー (EMQX Cloud Serverless) 経由で指示を受け、AtomU が同じ LAN のメイン PC (desktop-vv) に Wake-on-LAN のマジックパケットを送る。**デフォルトはオフ**で、`ENABLE_WOL_MQTT` を 1 にしたときだけ動く。仕様は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md)、ブローカーを選んだ理由は [ADR-004](docs/adr/004-emqx-cloud-serverless-for-wol.md)。
+外から MQTT ブローカー (EMQX Cloud Serverless) 経由で指示を受け、AtomU が同じ LAN のメインPC に Wake-on-LAN のマジックパケットを送る。**デフォルトはオフ**で、`ENABLE_WOL_MQTT` を 1 にしたときだけ動く。仕様は [docs/specs/02-wol-via-mqtt.md](docs/specs/02-wol-via-mqtt.md)、ブローカーを選んだ理由は [ADR-004](docs/adr/004-emqx-cloud-serverless-for-wol.md)。
 
 ### 設定手順
 
@@ -129,7 +129,7 @@ uv pip install --python .venv/bin/python platformio
 
 ### 動作の目安
 
-- 指示 (cmd) を受けて検証を通ると、マジックパケットを 255.255.255.255 とサブネットのブロードキャストアドレスへ 3 回ずつ (計 6 パケット、100ms 間隔) 送る。送ったあと、LED が紫で 0.5 秒光り、Discord に `WoLマジックパケットを送信しました（desktop-vv）` が届き、ブローカーに ack `sent` を返す
+- 指示 (cmd) を受けて検証を通ると、マジックパケットを 255.255.255.255 とサブネットのブロードキャストアドレスへ 3 回ずつ (計 6 パケット、100ms 間隔) 送る。送ったあと、LED が紫で 0.5 秒光り、Discord に `WoLマジックパケットを送信しました（対象PC）` が届き、ブローカーに ack `sent` を返す
 - 送れないときの ack: `invalid` (形が違う) / `expired` (120 秒より古い) / `duplicate` (同じ `id`) / `rate_limited` (前回の送信から 60 秒たっていない)
 - シリアルのログタグ: `[ntp]` (時刻合わせ) / `[mqtt]` (接続・受信・ack) / `[wol]` (検証結果・送信)
 - MQTT だけが切れても LED は変わらない (自動で再接続する。その間もインターホンの検知は続く)

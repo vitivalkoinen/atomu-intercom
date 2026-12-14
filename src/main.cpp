@@ -674,7 +674,7 @@ static void serviceWolBurst(uint32_t now) {
   }
   Serial.printf("[wol] sent (%u/%u packets ok)\n", (unsigned)g_burst_ok, (unsigned)g_burst_total);
   wolPublishAck(g_burst_id.c_str(), "sent");
-  queueNotify("WoLマジックパケットを送信しました（desktop-vv）", NK_WOL);
+  queueNotify("WoLマジックパケットを送信しました（対象PC）", NK_WOL);
 }
 
 // 指示の検証。最初にあてはまった result を ack で返して終わる
